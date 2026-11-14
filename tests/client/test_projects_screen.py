@@ -843,6 +843,8 @@ def test_a_project_completed_mid_edit_refuses_the_save_and_turns_read_only(
 def test_a_task_deadline_has_an_exact_time(qtbot: QtBot, crew: Crew) -> None:
     project = _project_with_tasks(crew, {"title": "Launch"})
     view = _open(qtbot, crew.member)
+    # Well before the deadline, so the list doesn't add "Overdue" or "Due soon".
+    view.clock = lambda: datetime(2026, 10, 1, 12, 0).astimezone()
     view.tasks_table.selectRow(0)
     _settle(qtbot, view)
 

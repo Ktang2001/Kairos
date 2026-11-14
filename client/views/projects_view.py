@@ -4,7 +4,9 @@ Top: which team. Left: the team's projects, and -- for the team's lead or an
 admin -- creating, renaming, completing and deleting them. Right, for the
 chosen project, two tabs:
 
-* **Tasks**: the task list, and an editor for the chosen (or a new) task:
+* **Tasks**: the task list -- searchable, filterable by status, sortable by
+  any column, with overdue and due-soon deadlines marked, a Done tick box on
+  each row, and a quick-add box -- and an editor for the chosen (or a new) task:
   title, description, who it's assigned to, start and due dates, status, the
   tasks it waits on, and its subtasks (tick them off as they're done, and
   give each one an assignee and dates).
@@ -15,12 +17,15 @@ Actions you can't take are hidden, not just disabled (see
 ``client.viewmodels.permissions``); the server enforces the rules anyway.
 Deleting asks first. The editor is not overwritten by the automatic refresh
 while you are typing in it.
+
+Shortcuts: F5 refreshes, Ctrl+N starts a new task, Ctrl+F searches the tasks.
 """
 
 from collections.abc import Callable
-from datetime import date, datetime, time
+from datetime import date, datetime, time, timedelta
 
 from PySide6.QtCore import QDate, Qt, QTime
+from PySide6.QtGui import QBrush, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -56,8 +61,14 @@ from client.viewmodels.projects_viewmodel import (
 )
 from client.views.gantt_chart import GanttChart, parse_day
 from client.views.teams_view import ask_yes_no
-from client.views.time_text import due_moment, show_due, zone_name
-from client.views.widgets import ElidedLabel, ErrorLabel
+from client.views.time_text import due_day, due_moment, is_past_due, show_due, zone_name
+from client.views.widgets import (
+    ERROR_RED_ON_DARK,
+    ERROR_RED_ON_LIGHT,
+    ElidedLabel,
+    ErrorLabel,
+    is_dark,
+)
 from shared.date_rules import DEFAULT_DUE_TIME, EARLIEST_TASK_DATE, LATEST_TASK_DATE
 
 ID_ROLE = Qt.ItemDataRole.UserRole
@@ -66,6 +77,83 @@ TITLE_ROLE = Qt.ItemDataRole.UserRole + 1
 
 #: Task list columns.
 TASK_COLUMNS = ("Title", "Assigned to", "Start", "Due", "Status", "Subtasks")
+TITLE_COLUMN, ASSIGNEE_COLUMN, START_COLUMN, DUE_COLUMN, STATUS_COLUMN, SUBTASKS_COLUMN = range(6)
+
+#: A deadline this many days away or fewer is "due soon" (the Dashboard's week).
+DUE_SOON_DAYS = 7
+
+#: The task list's filter choices: (what the list shows, its key).
+TASK_FILTERS = (
+    ("All tasks", "all"),
+    ("Not done", "open"),
+    ("To do", "todo"),
+    ("In progress", "in_progress"),
+    ("Done", "done"),
+    ("Overdue", "overdue"),
+    ("Due soon", "due_soon"),
+    ("Unassigned", "unassigned"),
+)
+
+#: Work order for sorting by status.
+STATUS_ORDER = {"todo": 0, "in_progress": 1, "done": 2}
+
+
+def deadline_state(task: dict, now: datetime, today: date) -> str | None:
+    """ "overdue", "due_soon" or None. A finished task is neither."""
+    if task["status"] == "done":
+        return None
+    if is_past_due(task, now, today):
+        return "overdue"
+    day = due_day(task)
+    if day is not None and day <= today + timedelta(days=DUE_SOON_DAYS):
+        return "due_soon"
+    return None
+
+
+def matches_search(task: dict, text: str) -> bool:
+    """Every word of ``text`` is in the task's title, description or assignee
+    (ignoring case). Empty text matches everything."""
+    haystack = " ".join(
+        (
+            task["title"],
+            task.get("description") or "",
+            task["assignee"]["name"] if task["assignee"] else "",
+        )
+    ).casefold()
+    return all(word in haystack for word in text.casefold().split())
+
+
+def passes_filter(task: dict, key: str, now: datetime, today: date) -> bool:
+    """Whether ``task`` belongs in the list under the filter ``key`` (see TASK_FILTERS)."""
+    if key == "all":
+        return True
+    if key == "open":
+        return task["status"] != "done"
+    if key in STATUS_ORDER:
+        return task["status"] == key
+    if key == "unassigned":
+        return task["assignee"] is None and task["status"] != "done"
+    return deadline_state(task, now, today) == key
+
+
+def sort_key(task: dict, column: int) -> tuple:
+    """How a task sorts by ``column``. Blank values (no assignee, no dates, no
+    subtasks) go last when sorting up; ties keep the server's order."""
+    if column == TITLE_COLUMN:
+        return (task["title"].casefold(),)
+    if column == ASSIGNEE_COLUMN:
+        name = task["assignee"]["name"].casefold() if task["assignee"] else ""
+        return (task["assignee"] is None, name)
+    if column == START_COLUMN:
+        return (task["start_date"] is None, task["start_date"] or "")
+    if column == DUE_COLUMN:
+        moment, day = due_moment(task), due_day(task)
+        return (day is None, day or date.min, moment.isoformat() if moment else "")
+    if column == STATUS_COLUMN:
+        return (STATUS_ORDER.get(task["status"], 9),)
+    total = task["subtasks_total"]
+    return (total == 0, task["subtasks_done"] / total if total else 0.0)
+
 
 #: The editor holds a brand-new task, not one from the list.
 NEW_TASK = "new"
@@ -214,11 +302,18 @@ class ProjectsView(QWidget):
         self._pending_assignee: int | None = None
         #: The project whose name is in the rename box.
         self._shown_project_id: int | None = None
+        #: The current time, time-zone aware. Replaced in tests.
+        self.clock: Callable[[], datetime] = lambda: datetime.now().astimezone()
+        #: The column the task list is sorted by (None: the server's order), and
+        #: whether it is sorted down.
+        self._sort_column: int | None = None
+        self._sort_descending = False
 
         # ------------------------------------------------------- top: team
         self.team_combo = QComboBox()
         self.team_combo.setMinimumWidth(200)
         self.refresh_button = QPushButton("Refresh")
+        self.refresh_button.setToolTip("Refresh (F5)")
         top = QHBoxLayout()
         top.addWidget(QLabel("Team:"))
         top.addWidget(self.team_combo)
@@ -331,8 +426,27 @@ class ProjectsView(QWidget):
         self.delete_project_button.clicked.connect(self._delete_project)
 
         self.tasks_table.itemSelectionChanged.connect(self._on_task_clicked)
+        self.tasks_table.itemChanged.connect(self._on_task_ticked)
+        self.tasks_table.horizontalHeader().sortIndicatorChanged.connect(self._on_sort_changed)
         self.new_task_button.clicked.connect(self._start_new_task)
         self.only_mine_check.toggled.connect(self._on_only_mine_toggled)
+        self.task_search_input.textChanged.connect(self._on_only_mine_toggled)
+        self.task_filter_combo.currentIndexChanged.connect(self._on_only_mine_toggled)
+        self.quick_add_input.returnPressed.connect(self._quick_add_task)
+        self.assign_me_button.clicked.connect(lambda: self._assign_to_me(self.assignee_combo))
+        self.subtask_assign_me_button.clicked.connect(
+            lambda: self._assign_to_me(self.subtask_assignee_combo)
+        )
+
+        context = Qt.ShortcutContext.WidgetWithChildrenShortcut
+        for keys, action in (
+            (QKeySequence(Qt.Key.Key_F5), viewmodel.refresh),
+            (QKeySequence(QKeySequence.StandardKey.New), self._new_task_shortcut),
+            (QKeySequence(QKeySequence.StandardKey.Find), self._search_shortcut),
+        ):
+            shortcut = QShortcut(keys, self)
+            shortcut.setContext(context)
+            shortcut.activated.connect(action)
         self.save_task_button.clicked.connect(self._save_task)
         self.delete_task_button.clicked.connect(self._delete_task)
         self.add_dependency_button.clicked.connect(self._add_dependency)
@@ -389,21 +503,51 @@ class ProjectsView(QWidget):
         self.tasks_table.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
         self.tasks_table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         self.tasks_table.verticalHeader().setVisible(False)
+        self.tasks_table.setAlternatingRowColors(True)
         header = self.tasks_table.horizontalHeader()
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for column in range(1, len(TASK_COLUMNS)):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
-        self.new_task_button = QPushButton("New task")
+        # Click a column heading to sort by it; click again to reverse.
+        header.setSectionsClickable(True)
+        header.setSortIndicatorShown(True)
+        header.setSortIndicator(-1, Qt.SortOrder.AscendingOrder)
+        header.setToolTip("Click a heading to sort by it; click again to reverse")
+
+        #: Type a title and press Enter to add a task without the editor.
+        self.quick_add_input = QLineEdit()
+        self.quick_add_input.setPlaceholderText("Quick add: type a task title and press Enter")
+        self.quick_add_input.setMaxLength(MAX_TITLE_LENGTH)
+        self.quick_add_input.setClearButtonEnabled(True)
+
+        self.task_search_input = QLineEdit()
+        self.task_search_input.setPlaceholderText("Search tasks (Ctrl+F)")
+        self.task_search_input.setClearButtonEnabled(True)
+        self.task_filter_combo = QComboBox()
+        for label, key in TASK_FILTERS:
+            self.task_filter_combo.addItem(label, key)
         #: Show only tasks assigned to you, or with subtasks assigned to you.
         self.only_mine_check = QCheckBox("Only my work")
+        filter_row = QHBoxLayout()
+        filter_row.addWidget(self.task_search_input, stretch=1)
+        filter_row.addWidget(self.task_filter_combo)
+        filter_row.addWidget(self.only_mine_check)
+
+        self.new_task_button = QPushButton("New task")
+        self.new_task_button.setToolTip("New task (Ctrl+N)")
+        #: "Showing 3 of 10 tasks", and what the marks in the list mean.
+        self.task_count_label = QLabel()
+        self.task_count_label.setProperty("muted", True)
         list_buttons = QHBoxLayout()
         list_buttons.addWidget(self.new_task_button)
         list_buttons.addStretch()
-        list_buttons.addWidget(self.only_mine_check)
+        list_buttons.addWidget(self.task_count_label)
 
         list_panel = QWidget()
         list_layout = QVBoxLayout(list_panel)
         list_layout.setContentsMargins(0, 0, 0, 0)
+        list_layout.addWidget(self.quick_add_input)
+        list_layout.addLayout(filter_row)
         list_layout.addWidget(self.tasks_table)
         list_layout.addLayout(list_buttons)
 
@@ -425,7 +569,11 @@ class ProjectsView(QWidget):
         form = QFormLayout()
         form.addRow("Title", self.title_input)
         form.addRow("Description", self.description_input)
-        form.addRow("Assigned to", self.assignee_combo)
+        self.assign_me_button = QPushButton("Assign to me")
+        assignee_row = QHBoxLayout()
+        assignee_row.addWidget(self.assignee_combo, stretch=1)
+        assignee_row.addWidget(self.assign_me_button)
+        form.addRow("Assigned to", assignee_row)
         form.addRow("Dates", self.start_input)
         form.addRow("", self.due_input)
         form.addRow("Status", self.status_combo)
@@ -470,7 +618,11 @@ class ProjectsView(QWidget):
         subtask_form = QFormLayout(self.subtask_editor)
         subtask_form.addRow("Title", self.subtask_title_input)
         subtask_form.addRow("Status", self.subtask_status_combo)
-        subtask_form.addRow("Assigned to", self.subtask_assignee_combo)
+        self.subtask_assign_me_button = QPushButton("Assign to me")
+        subtask_assignee_row = QHBoxLayout()
+        subtask_assignee_row.addWidget(self.subtask_assignee_combo, stretch=1)
+        subtask_assignee_row.addWidget(self.subtask_assign_me_button)
+        subtask_form.addRow("Assigned to", subtask_assignee_row)
         subtask_form.addRow("Dates", self.subtask_start_input)
         subtask_form.addRow("", self.subtask_due_input)
         subtask_form.addRow("", self.save_subtask_button)
@@ -660,17 +812,38 @@ class ProjectsView(QWidget):
                     table.selectRow(row)
 
     def shown_tasks(self) -> list[dict]:
-        """The tasks the table shows: all of them, or only your work when ticked."""
-        tasks = self.viewmodel.tasks
-        if not self.only_mine_check.isChecked():
-            return tasks
+        """The tasks the table shows, in the order it shows them: those that
+        match the search, the filter and "Only my work", sorted by the chosen
+        column (or in the server's order)."""
+        now = self.clock()
+        today = now.date()
         my_id = self.viewmodel.me.get("id")
-        return [task for task in tasks if is_my_work(task, my_id)]
+        only_mine = self.only_mine_check.isChecked()
+        text = self.task_search_input.text()
+        key = self.task_filter_combo.currentData() or "all"
+        tasks = [
+            task
+            for task in self.viewmodel.tasks
+            if (not only_mine or is_my_work(task, my_id))
+            and matches_search(task, text)
+            and passes_filter(task, key, now, today)
+        ]
+        if self._sort_column is not None:
+            column = self._sort_column
+            tasks.sort(key=lambda task: sort_key(task, column), reverse=self._sort_descending)
+        return tasks
 
     def _fill_task_rows(self, tasks: list[dict]) -> None:
-        """Put one row per task into the table."""
+        """Put one row per task into the table: a Done tick box on the title
+        (unless the project is completed), and overdue or due-soon deadlines
+        marked in words as well as colour."""
         self.tasks_table.setRowCount(len(tasks))
         my_id = self.viewmodel.me.get("id")
+        now = self.clock()
+        today = now.date()
+        tickable = not self.read_only
+        red = QBrush(QColor(ERROR_RED_ON_DARK if is_dark(self) else ERROR_RED_ON_LIGHT))
+        marks = {"overdue": "Overdue", "due_soon": "Due soon"}
         for row, task in enumerate(tasks):
             assignee = task["assignee"]["name"] if task["assignee"] else "—"
             task_is_mine = task["assignee"] is not None and task["assignee"]["id"] == my_id
@@ -689,10 +862,38 @@ class ProjectsView(QWidget):
                 STATUS_LABELS.get(task["status"], task["status"]),
                 subtasks,
             )
+            state = deadline_state(task, now, today)
             for column, text in enumerate(cells):
                 item = QTableWidgetItem(text)
                 item.setData(ID_ROLE, task["id"])
+                # Only the title of a project that's still open has a Done box.
+                item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsUserCheckable)
+                if column == TITLE_COLUMN and tickable:
+                    item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+                    done = task["status"] == "done"
+                    item.setCheckState(Qt.CheckState.Checked if done else Qt.CheckState.Unchecked)
+                    item.setToolTip("Tick when done")
+                if column == DUE_COLUMN and state is not None:
+                    item.setText(f"{text} · {marks[state]}")
+                    font = item.font()
+                    font.setBold(True)
+                    item.setFont(font)
+                    if state == "overdue":
+                        item.setForeground(red)
+                    item.setToolTip(f"{marks[state]}: {text}")
                 self.tasks_table.setItem(row, column, item)
+        self._show_task_count(len(tasks))
+
+    def _show_task_count(self, shown: int) -> None:
+        """Say how many tasks are listed, when a search or filter hides some."""
+        total = len(self.viewmodel.tasks)
+        if shown == total:
+            text = f"{total} task" + ("" if total == 1 else "s")
+        elif shown == 0:
+            text = f"No tasks match (of {total})"
+        else:
+            text = f"Showing {shown} of {total} tasks"
+        self.task_count_label.setText(text if total else "")
 
     def _fill_editor(self) -> None:
         """Load the open task into the editor -- unless the user is editing that same task."""
@@ -738,6 +939,12 @@ class ProjectsView(QWidget):
         for member in team["members"] if team else []:
             self.assignee_combo.addItem(member["name"], member["id"])
         self.assignee_combo.setCurrentIndex(max(0, self.assignee_combo.findData(current)))
+        self._show_assign_me(self.assign_me_button, self.assignee_combo)
+
+    def _show_assign_me(self, button: QPushButton, combo: QComboBox) -> None:
+        """Show an "Assign to me" button only if you are on the team."""
+        my_id = self.viewmodel.me.get("id")
+        button.setVisible(my_id is not None and combo.findData(my_id) >= 0)
 
     def _fill_dependencies(self) -> None:
         """What the open task waits on, and the other tasks it could wait on."""
@@ -806,6 +1013,7 @@ class ProjectsView(QWidget):
             current = subtask["assignee"]["id"] if subtask["assignee"] else None
             index = self.subtask_assignee_combo.findData(current)
             self.subtask_assignee_combo.setCurrentIndex(max(0, index))
+            self._show_assign_me(self.subtask_assign_me_button, self.subtask_assignee_combo)
             self.subtask_start_input.set_value(parse_day(subtask["start_date"]))
             self._show_deadline(self.subtask_due_input, subtask)
         finally:
@@ -859,6 +1067,7 @@ class ProjectsView(QWidget):
         read_only = self.read_only
         self.editor_box.setEnabled(not read_only)
         self.new_task_button.setEnabled(not read_only and not self.viewmodel.busy)
+        self.quick_add_input.setEnabled(not read_only and not self.viewmodel.busy)
         vm = self.viewmodel
         manages = vm.team is not None and permissions.can_manage_projects(vm.me, vm.team)
         self.read_only_label.setText(
@@ -930,13 +1139,70 @@ class ProjectsView(QWidget):
         ):
             self.viewmodel.delete_project()
 
-    def _on_only_mine_toggled(self, _checked: bool) -> None:
-        """Re-show the task list with or without the "Only my work" filter."""
+    def _on_only_mine_toggled(self, *_args) -> None:
+        """Re-show the task list after the search, filter or "Only my work" changed."""
         was_filling, self._filling = self._filling, True
         try:
             self._fill_tasks()
         finally:
             self._filling = was_filling
+
+    def _on_sort_changed(self, column: int, order: Qt.SortOrder) -> None:
+        """A column heading was clicked: sort the list by it."""
+        self._sort_column = column if 0 <= column < len(TASK_COLUMNS) else None
+        self._sort_descending = order == Qt.SortOrder.DescendingOrder
+        self._on_only_mine_toggled()
+
+    def _on_task_ticked(self, item: QTableWidgetItem) -> None:
+        """A row's Done box was ticked or unticked: mark the task done, or back to do."""
+        if self._filling or item.column() != TITLE_COLUMN:
+            return
+        if not item.flags() & Qt.ItemFlag.ItemIsUserCheckable:
+            return
+        task_id = item.data(ID_ROLE)
+        task = next((t for t in self.viewmodel.tasks if t["id"] == task_id), None)
+        if task is None:
+            return
+        done = item.checkState() == Qt.CheckState.Checked
+        if done != (task["status"] == "done"):
+            self.viewmodel.set_task_status(task_id, "done" if done else "todo")
+
+    def _quick_add_task(self) -> None:
+        """Create a to-do task from the quick-add box; clear the box once accepted."""
+        if self.read_only:
+            return
+        self.viewmodel.create_task(
+            {
+                "title": self.quick_add_input.text(),
+                "description": "",
+                "assignee_id": None,
+                "start_date": None,
+                "due_date": None,
+                "due_at": None,
+                "status": "todo",
+            }
+        )
+        if self.viewmodel.busy:
+            self.quick_add_input.clear()
+
+    def _assign_to_me(self, combo: QComboBox) -> None:
+        """Pick yourself in an assignee drop-down (saved with the editor's Save button)."""
+        index = combo.findData(self.viewmodel.me.get("id"))
+        if index >= 0:
+            combo.setCurrentIndex(index)
+
+    def _new_task_shortcut(self) -> None:
+        """Ctrl+N: a new task, if this project can take one."""
+        if self.viewmodel.project is not None and not self.read_only and not self.viewmodel.busy:
+            self.tabs.setCurrentIndex(0)
+            self._start_new_task()
+
+    def _search_shortcut(self) -> None:
+        """Ctrl+F: jump to the task search box."""
+        if self.viewmodel.project is not None:
+            self.tabs.setCurrentIndex(0)
+            self.task_search_input.setFocus()
+            self.task_search_input.selectAll()
 
     def _on_task_clicked(self) -> None:
         """The user picked a task in the table: open it in the editor."""
