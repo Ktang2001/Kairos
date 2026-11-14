@@ -6,11 +6,14 @@ role allows. Actions you can't take are hidden, not just disabled (see
 ``client.viewmodels.permissions``); the server enforces the rules anyway.
 
 Destructive actions (delete team, remove member, leave) ask first.
+
+Adding a member: type part of their name or email and pick them from the
+suggestions (or type their whole email).
 """
 
 from collections.abc import Callable
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -29,9 +32,14 @@ from client.viewmodels.meetings_viewmodel import MeetingsViewModel
 from client.viewmodels.teams_viewmodel import MAX_TEAM_NAME_LENGTH, TeamsViewModel
 from client.views.meeting_dialog import NewMeetingDialog
 from client.views.widgets import ElidedLabel, ErrorLabel
-from shared.account_rules import MAX_EMAIL_LENGTH
+from shared.account_rules import EMAIL_PATTERN, MAX_EMAIL_LENGTH
 
 USER_ID_ROLE = Qt.ItemDataRole.UserRole
+#: A suggestion's person: {"id", "name", "email"}.
+PERSON_ROLE = Qt.ItemDataRole.UserRole + 1
+#: Wait this long after the last key before searching, so typing a name
+#: sends one request, not one per letter.
+SEARCH_DELAY_MS = 250
 
 
 def ask_yes_no(parent: QWidget, title: str, question: str) -> bool:
@@ -102,9 +110,17 @@ class TeamsView(QWidget):
         self.rename_input.setMaxLength(MAX_TEAM_NAME_LENGTH)
         self.rename_button = QPushButton("Rename")
         self.add_member_input = QLineEdit()
-        self.add_member_input.setPlaceholderText("teammate@example.com")
+        self.add_member_input.setPlaceholderText("Add a member: type a name or email")
         self.add_member_input.setMaxLength(MAX_EMAIL_LENGTH)
+        self.add_member_input.setClearButtonEnabled(True)
         self.add_member_button = QPushButton("Add member")
+        #: People matching what is typed; click one to pick them.
+        self.suggestions_list = QListWidget()
+        self.suggestions_list.setMaximumHeight(120)
+        self.suggestions_list.setVisible(False)
+        self._search_timer = QTimer(self)
+        self._search_timer.setSingleShot(True)
+        self._search_timer.setInterval(SEARCH_DELAY_MS)
         self.remove_member_button = QPushButton("Remove selected")
         self.make_lead_button = QPushButton("Make selected the lead")
         self.delete_team_button = QPushButton("Delete team")
@@ -127,6 +143,7 @@ class TeamsView(QWidget):
         manage_layout = QVBoxLayout(self.manage_panel)
         manage_layout.setContentsMargins(0, 0, 0, 0)
         manage_layout.addLayout(add_row)
+        manage_layout.addWidget(self.suggestions_list)
         manage_layout.addLayout(member_actions)
         manage_layout.addLayout(rename_row)
         manage_layout.addWidget(self.delete_team_button)
@@ -177,6 +194,13 @@ class TeamsView(QWidget):
         self.rename_input.returnPressed.connect(self._rename)
         self.add_member_button.clicked.connect(self._add_member)
         self.add_member_input.returnPressed.connect(self._add_member)
+        self.add_member_input.textEdited.connect(lambda _text: self._search_timer.start())
+        self._search_timer.timeout.connect(
+            lambda: viewmodel.search_people(self.add_member_input.text())
+        )
+        self.suggestions_list.itemClicked.connect(self._pick_suggestion)
+        self.suggestions_list.itemActivated.connect(self._pick_suggestion)
+        viewmodel.people_found.connect(self._show_suggestions)
         self.remove_member_button.clicked.connect(self._remove_member)
         self.make_lead_button.clicked.connect(self._make_lead)
         self.delete_team_button.clicked.connect(self._delete)
@@ -231,6 +255,9 @@ class TeamsView(QWidget):
         # overwrite the box for a different team, or if it hasn't been edited.
         if team["id"] != self._shown_team_id or not self.rename_input.isModified():
             self.rename_input.setText(team["name"])
+        if team["id"] != self._shown_team_id:  # suggestions were for the other team
+            self.add_member_input.clear()
+            self._show_suggestions([])
         self._shown_team_id = team["id"]
 
         # Likewise keep the selected member selected across a refresh.
@@ -327,10 +354,45 @@ class TeamsView(QWidget):
         self.viewmodel.rename_team(self.rename_input.text())
 
     def _add_member(self) -> None:
-        """Add the email in the box; clear the box once it is accepted."""
-        self.viewmodel.add_member(self.add_member_input.text())
+        """Add the person in the box; clear the box once it is accepted.
+
+        A name (not an email) works when exactly one person is suggested for it.
+        """
+        text = self.add_member_input.text().strip()
+        people = self.suggested_people()
+        if text and not EMAIL_PATTERN.match(text):
+            if len(people) == 1:
+                text = people[0]["email"]
+            elif people:
+                self._show_error("More than one person matches - pick one from the list.")
+                return
+        self.viewmodel.add_member(text)
         if self.viewmodel.busy:
             self.add_member_input.clear()
+            self._show_suggestions([])
+
+    def suggested_people(self) -> list[dict]:
+        """The people in the suggestions list, in order."""
+        return [
+            self.suggestions_list.item(row).data(PERSON_ROLE)
+            for row in range(self.suggestions_list.count())
+        ]
+
+    def _show_suggestions(self, people: list[dict]) -> None:
+        """List the people matching the box (hidden when there are none)."""
+        self.suggestions_list.clear()
+        for person in people:
+            item = QListWidgetItem(f"{person['name']}  ·  {person['email']}")
+            item.setData(PERSON_ROLE, person)
+            self.suggestions_list.addItem(item)
+        self.suggestions_list.setVisible(bool(people))
+
+    def _pick_suggestion(self, item: QListWidgetItem) -> None:
+        """A suggestion was clicked: put their email in the box, ready to add."""
+        person = item.data(PERSON_ROLE)
+        self.add_member_input.setText(person["email"])
+        self._show_suggestions([person])
+        self.add_member_input.setFocus()
 
     def _remove_member(self) -> None:
         """After confirming, remove the selected member."""

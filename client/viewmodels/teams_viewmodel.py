@@ -20,6 +20,9 @@ from client.viewmodels.session import Session
 from shared.account_rules import EMAIL_PATTERN
 
 MAX_TEAM_NAME_LENGTH = 100
+#: People search starts after this many characters, and suggests at most this many.
+MIN_SEARCH_LENGTH = 2
+SUGGESTION_LIMIT = 6
 
 
 def team_name_problem(name: str) -> str | None:
@@ -47,6 +50,9 @@ class TeamsViewModel(QObject):
     busy_changed = Signal(bool)
     #: The message to show, or "" to clear it.
     error_changed = Signal(str)
+    #: People matching the add-member box who aren't on the selected team yet:
+    #: [{"id", "name", "email"}].
+    people_found = Signal(list)
 
     def __init__(
         self,
@@ -66,6 +72,8 @@ class TeamsViewModel(QObject):
         #: False until the first load finishes, so the screen can say
         #: "Loading..." instead of "You're not on any teams yet".
         self.loaded = False
+        #: Numbers each people search, so a slow answer to an older one is dropped.
+        self._search_number = 0
 
     @property
     def busy(self) -> bool:
@@ -135,6 +143,33 @@ class TeamsViewModel(QObject):
             return
         team_id = self.team["id"]
         self._run(lambda client: client.add_member(team_id, email))
+
+    def search_people(self, text: str) -> None:
+        """Look for people to add, by part of their name or email, on a background
+        thread; ``people_found`` gets those not already on the team. Runs beside
+        other jobs (it changes nothing) and only the newest search is reported."""
+        self._search_number += 1
+        number = self._search_number
+        text = text.strip()
+        if len(text) < MIN_SEARCH_LENGTH or self.team is None:
+            self.people_found.emit([])
+            return
+        members = {member["id"] for member in self.team["members"]}
+        client = self.session.client
+
+        def job() -> list[dict]:
+            return client.search_people(text, limit=SUGGESTION_LIMIT + len(members))
+
+        def found(people: list[dict]) -> None:
+            if number == self._search_number:
+                fresh = [person for person in people if person["id"] not in members]
+                self.people_found.emit(fresh[:SUGGESTION_LIMIT])
+
+        def failed(_message: str) -> None:
+            if number == self._search_number:
+                self.people_found.emit([])  # typing the full email still works
+
+        self._runner.run(job, on_success=found, on_error=failed)
 
     def remove_member(self, user_id: int) -> None:
         """Remove a member from the selected team."""

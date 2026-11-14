@@ -563,3 +563,87 @@ def test_the_teams_list_uses_the_api_shape(live_server: str) -> None:
         headers={"Authorization": f"Bearer {lead.client.token}"},
     )
     assert {"id", "name", "lead", "members"} <= set(response.json())
+
+
+# ============================================ adding members by name (#1)
+
+
+def _type_to_search(qtbot: QtBot, view: Screen, text: str) -> None:
+    """Type into the add-member box like a user, and wait for the suggestions."""
+    teams = _teams(view)
+    teams.add_member_input.setText(text)
+    teams.add_member_input.textEdited.emit(text)
+    qtbot.wait(SEARCH_WAIT_MS)
+
+
+SEARCH_WAIT_MS = 900  # the typing pause (250 ms) plus the request
+
+
+def _handle(person: Person) -> str:
+    """The unique part of a test email, e.g. "olga27-4768" - typed like part of a name."""
+    return person.email.split("@")[0]
+
+
+def test_people_are_suggested_as_you_type_and_picked_with_a_click(qtbot: QtBot, team_setup) -> None:
+    lena, _max, olga, name, team_id = team_setup
+    view = _open(qtbot, lena)
+    _select_team(qtbot, view, name)
+    teams = _teams(view)
+
+    _type_to_search(qtbot, view, _handle(olga))
+    qtbot.waitUntil(lambda: teams.suggestions_list.count() == 1, timeout=WAIT_MS)
+    assert teams.suggestions_list.isVisible()
+    assert teams.suggested_people()[0]["id"] == olga.user["id"]
+
+    teams.suggestions_list.itemClicked.emit(teams.suggestions_list.item(0))
+    assert teams.add_member_input.text() == olga.email
+    qtbot.mouseClick(teams.add_member_button, Qt.MouseButton.LeftButton)
+    _settle(qtbot, view)
+    assert olga.email in [m["email"] for m in lena.client.get_team(team_id)["members"]]
+    assert teams.suggestions_list.isHidden()
+
+
+def test_a_name_with_one_match_is_added_without_typing_the_email(qtbot: QtBot, team_setup) -> None:
+    lena, _max, olga, name, team_id = team_setup
+    view = _open(qtbot, lena)
+    _select_team(qtbot, view, name)
+    teams = _teams(view)
+    _type_to_search(qtbot, view, _handle(olga))
+    qtbot.waitUntil(lambda: teams.suggestions_list.count() == 1, timeout=WAIT_MS)
+
+    teams.add_member_input.returnPressed.emit()
+    _settle(qtbot, view)
+    assert olga.email in [m["email"] for m in lena.client.get_team(team_id)["members"]]
+
+
+def test_people_already_on_the_team_are_not_suggested(qtbot: QtBot, team_setup) -> None:
+    lena, max_, _olga, name, _team_id = team_setup
+    view = _open(qtbot, lena)
+    _select_team(qtbot, view, name)
+    _type_to_search(qtbot, view, _handle(max_))
+    assert _teams(view).suggestions_list.count() == 0
+    assert _teams(view).suggestions_list.isHidden()
+
+
+def test_one_letter_does_not_search(qtbot: QtBot, team_setup) -> None:
+    lena, *_rest, name, _team_id = team_setup
+    view = _open(qtbot, lena)
+    _select_team(qtbot, view, name)
+    found: list[list] = []
+    view.teams_viewmodel.people_found.connect(found.append)
+    view.teams_viewmodel.search_people("o")
+    assert found == [[]]
+
+
+def test_an_older_search_answering_late_is_ignored(qtbot: QtBot, team_setup) -> None:
+    lena, _max, olga, name, _team_id = team_setup
+    view = _open(qtbot, lena)
+    _select_team(qtbot, view, name)
+    vm = view.teams_viewmodel
+    found: list[list] = []
+    vm.people_found.connect(found.append)
+    vm.search_people(_handle(olga))
+    vm.search_people("zz-nobody-has-this")
+    qtbot.waitUntil(lambda: bool(found), timeout=WAIT_MS)
+    qtbot.wait(SEARCH_WAIT_MS)  # time for the older answer to arrive too
+    assert found == [[]]  # only the newest search reported
