@@ -26,3 +26,20 @@ ROLE_DISPLAY_NAMES: dict[str, str] = {
     ROLE_PROJECT_LEAD: "Project Lead",
     ROLE_MEMBER: "Member",
 }
+
+#: What each role may do, in plain words, for the client's Users page. Keep in
+#: step with client/viewmodels/permissions.py and the server's checks.
+ROLE_DESCRIPTIONS: dict[str, str] = {
+    ROLE_ADMIN: (
+        "Everything: changes anyone's role, manages every team and its projects, "
+        "and the server's settings."
+    ),
+    ROLE_PROJECT_LEAD: (
+        "Creates teams. On the teams they lead: adds and removes members, creates, "
+        "completes and deletes projects, and deletes tasks."
+    ),
+    ROLE_MEMBER: (
+        "Works in their teams: creates, edits, assigns and completes tasks and "
+        "subtasks, and chats and meets with teammates."
+    ),
+}
