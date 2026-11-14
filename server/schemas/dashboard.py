@@ -2,7 +2,7 @@
 
 from datetime import date, datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from server.schemas.meeting import MeetingOut
 from server.schemas.project import StatusCounts
@@ -39,6 +39,14 @@ class SubtaskBrief(BaseModel):
     due_at: datetime | None = None
 
 
+class WeekCount(BaseModel):
+    """How many tasks were marked done in one 7-day stretch."""
+
+    #: The stretch's last day (UTC): it covers the 7 days up to and including it.
+    ends: date
+    done: int
+
+
 class Overview(BaseModel):
     """Totals across every team the viewer can see."""
 
@@ -56,6 +64,17 @@ class Overview(BaseModel):
     completed_recently: int
     #: Meetings the viewer can see that aren't cancelled or over.
     upcoming_meetings: int
+    #: Every subtask in the visible projects, by status.
+    subtasks: StatusCounts = Field(default_factory=StatusCounts)
+    #: Done tasks / all tasks * 100, to one decimal place; 0.0 with no tasks.
+    percent_complete: float = 0.0
+    #: Done tasks that had a deadline, split by whether they were marked done by
+    #: it. Done tasks without a deadline count in neither.
+    completed_on_time: int = 0
+    completed_late: int = 0
+    #: Tasks marked done in each of the last ``TREND_WEEKS`` 7-day stretches,
+    #: oldest first; the last one ends now (it equals ``completed_recently``).
+    completed_by_week: list[WeekCount] = Field(default_factory=list)
 
 
 class MyWork(BaseModel):
@@ -89,6 +108,14 @@ class ProjectStats(BaseModel):
     #: Done / total * 100, to one decimal place. 0.0 for a project with no tasks.
     percent_complete: float
     overdue: int
+    #: The project's subtasks, by status.
+    subtasks: StatusCounts = Field(default_factory=StatusCounts)
+    #: Open, not overdue, and due within ``due_soon_days``.
+    due_soon: int = 0
+    #: Marked done within ``recent_days``.
+    completed_recently: int = 0
+    #: Open with nobody assigned.
+    unassigned_open: int = 0
 
 
 class Workload(BaseModel):

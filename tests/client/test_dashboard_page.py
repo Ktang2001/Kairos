@@ -17,7 +17,7 @@ def test_dashboard_starts_with_empty_state_panels(qtbot) -> None:
 
     assert page.due_dates_panel.list_widget.count() == 1
     assert "No due dates" in page.due_dates_panel.list_widget.item(0).text()
-    assert page.tasks_panel.list_widget.count() == 1
+    assert not page.progress_panel.empty_label.isHidden()
     assert page.meetings_panel.list_widget.count() == 0
     assert not page.meetings_panel.empty_label.isHidden()
     assert page.stat_tasks.value_label.text() == "—"
@@ -27,21 +27,21 @@ def test_set_items_replaces_empty_state(qtbot) -> None:
     page = DashboardPage()
     qtbot.addWidget(page)
 
-    page.tasks_panel.set_items(["Write report", "Review PR"])
+    page.due_dates_panel.set_items(["Write report", "Review PR"])
 
-    assert page.tasks_panel.list_widget.count() == 2
-    assert page.tasks_panel.list_widget.item(0).text() == "Write report"
+    assert page.due_dates_panel.list_widget.count() == 2
+    assert page.due_dates_panel.list_widget.item(0).text() == "Write report"
 
 
 def test_set_items_empty_list_restores_empty_state(qtbot) -> None:
     page = DashboardPage()
     qtbot.addWidget(page)
 
-    page.tasks_panel.set_items(["Write report"])
-    page.tasks_panel.set_items([])
+    page.due_dates_panel.set_items(["Write report"])
+    page.due_dates_panel.set_items([])
 
-    assert page.tasks_panel.list_widget.count() == 1
-    assert "No tasks" in page.tasks_panel.list_widget.item(0).text()
+    assert page.due_dates_panel.list_widget.count() == 1
+    assert "No due dates" in page.due_dates_panel.list_widget.item(0).text()
 
 
 def test_stat_tile_set_value(qtbot) -> None:
@@ -150,7 +150,10 @@ def test_show_data_fills_the_tiles_lists_and_calendar(qtbot) -> None:
         for i in range(page.due_dates_panel.list_widget.count())
     ]
     assert deadlines == ["OVERDUE - Oct 30: Old report (Website)", "Nov 04: Launch (Website)"]
-    assert page.tasks_panel.list_widget.item(0).text() == "Website (Alpha): 25% done, 1 overdue"
+    [row] = page.progress_panel.project_rows
+    assert row.name_label.full_text == "Website (Alpha)"
+    assert row.figure_label.text() == "25%"
+    assert row.detail_label.text().startswith("1 of 4 tasks done · 1 in progress · 1 overdue")
     assert page.calendar.dateTextFormat(QDate(2026, 11, 4)).fontWeight() > 400
     assert "Nov 02" in page.as_of_label.text()
     assert page.calendar.dateTextFormat(QDate(2026, 11, 4)).background().color().alpha() > 0

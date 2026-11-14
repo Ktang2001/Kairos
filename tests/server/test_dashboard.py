@@ -20,6 +20,7 @@ from server.models.task import Task
 from server.services.dashboard_service import (
     DUE_SOON_DAYS,
     RECENT_DAYS,
+    TREND_WEEKS,
     UPCOMING_LIMIT,
     local_today,
 )
@@ -72,6 +73,8 @@ def test_a_user_with_no_teams_gets_an_all_zero_dashboard(
     assert body["today"] == TODAY.isoformat()
     assert body["due_soon_days"] == DUE_SOON_DAYS
     assert body["recent_days"] == RECENT_DAYS
+    weeks = body["overview"].pop("completed_by_week")
+    assert [week["done"] for week in weeks] == [0] * 6  # oldest first, ending now
     assert body["overview"] == {
         "teams": 0,
         "active_projects": 0,
@@ -82,6 +85,10 @@ def test_a_user_with_no_teams_gets_an_all_zero_dashboard(
         "unassigned_open": 0,
         "completed_recently": 0,
         "upcoming_meetings": 0,
+        "subtasks": {"todo": 0, "in_progress": 0, "done": 0, "total": 0},
+        "percent_complete": 0.0,
+        "completed_on_time": 0,
+        "completed_late": 0,
     }
     assert body["meetings"] == []
     assert body["my_work"] == {
@@ -442,3 +449,107 @@ def test_subtasks_in_another_teams_project_are_not_shown(
     _add_subtask(client, member, task["id"], assignee_id=member.id, due_date=_days(1))
     mine = _dashboard(client, outsider)["my_work"]
     assert (mine["subtasks_open"], mine["upcoming_subtasks"]) == (0, [])
+
+
+# ------------------------------------------- completion statistics (2026-11)
+
+
+def _set(session_factory: sessionmaker[Session], task_id: int, **values) -> None:
+    """Write columns straight into a task row (completion times can't be set
+    through the API, which stamps them itself)."""
+    db = session_factory()
+    try:
+        db.execute(update(Task).where(Task.id == task_id).values(**values))
+        db.commit()
+    finally:
+        db.close()
+
+
+def test_overall_completion_counts_tasks_and_subtasks(
+    client: TestClient, lead: Account, member: Account, project: dict, add_task: Callable
+) -> None:
+    add_task(project["id"], status="done")
+    add_task(project["id"], status="done")
+    add_task(project["id"], status="in_progress")
+    task = add_task(project["id"])
+    for status in ("done", "todo"):
+        client.post(
+            f"/tasks/{task['id']}/subtasks",
+            json={"title": "Step", "status": status},
+            headers=member.headers,
+        )
+    overview = _dashboard(client, lead)["overview"]
+    assert overview["percent_complete"] == 50.0
+    assert overview["subtasks"] == {"todo": 1, "in_progress": 0, "done": 1, "total": 2}
+
+
+def test_on_time_and_late_completions(
+    client: TestClient,
+    lead: Account,
+    project: dict,
+    add_task: Callable,
+    session_factory: sessionmaker[Session],
+) -> None:
+    now = utcnow()
+    on_time = add_task(project["id"], status="done")
+    late = add_task(project["id"], status="done")
+    old_style = add_task(project["id"], status="done")  # a date but no exact time
+    no_deadline = add_task(project["id"], status="done")
+    add_task(project["id"], due_date=_days(-3))  # overdue but not done: neither
+    _set(session_factory, on_time["id"], due_at=now + timedelta(hours=1), completed_at=now)
+    _set(session_factory, late["id"], due_at=now - timedelta(days=2), completed_at=now)
+    _set(
+        session_factory,
+        old_style["id"],
+        due_at=None,
+        due_date=(now - timedelta(days=1)).date(),
+        completed_at=now - timedelta(days=3),
+    )
+    assert no_deadline["due_date"] is None
+
+    overview = _dashboard(client, lead)["overview"]
+    assert (overview["completed_on_time"], overview["completed_late"]) == (2, 1)
+
+
+def test_completions_per_week_cover_the_last_six_weeks(
+    client: TestClient,
+    lead: Account,
+    project: dict,
+    add_task: Callable,
+    session_factory: sessionmaker[Session],
+) -> None:
+    now = utcnow()
+    for days_ago in (1, 8, 9, 40, 50):  # 50 days ago is outside the six weeks
+        task = add_task(project["id"], status="done")
+        _set(session_factory, task["id"], completed_at=now - timedelta(days=days_ago))
+    weeks = _dashboard(client, lead)["overview"]["completed_by_week"]
+    assert len(weeks) == TREND_WEEKS
+    assert [w["done"] for w in weeks] == [1, 0, 0, 0, 2, 1]  # oldest first
+    assert weeks[-1]["ends"] == now.date().isoformat()
+    assert weeks[0]["ends"] == (now - timedelta(days=35)).date().isoformat()
+
+
+def test_per_project_completion_details(
+    client: TestClient,
+    lead: Account,
+    member: Account,
+    project: dict,
+    add_task: Callable,
+    session_factory: sessionmaker[Session],
+) -> None:
+    add_task(project["id"], status="done")  # finished just now
+    old = add_task(project["id"], status="done")
+    _set(session_factory, old["id"], completed_at=utcnow() - timedelta(days=RECENT_DAYS + 2))
+    add_task(project["id"], due_date=_days(2))  # due soon, unassigned
+    mine = add_task(project["id"], assignee_id=member.id)
+    client.post(
+        f"/tasks/{mine['id']}/subtasks",
+        json={"title": "Step", "status": "done"},
+        headers=member.headers,
+    )
+    [stats] = _dashboard(client, lead)["projects"]
+    assert stats["subtasks"] == {"todo": 0, "in_progress": 0, "done": 1, "total": 1}
+    assert stats["due_soon"] == 1
+    assert stats["completed_recently"] == 1
+    assert stats["unassigned_open"] == 1
+    assert stats["percent_complete"] == 50.0

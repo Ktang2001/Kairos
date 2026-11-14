@@ -29,6 +29,7 @@ from client.viewmodels.dashboard_viewmodel import DashboardViewModel
 from client.viewmodels.meetings_viewmodel import MeetingsViewModel
 from client.views.meeting_card import MeetingsPanel, meeting_day
 from client.views.meeting_dialog import NewMeetingDialog, edit_meeting
+from client.views.progress_panel import ProgressPanel
 from client.views.teams_view import ask_yes_no
 from client.views.time_text import (
     clock,
@@ -186,7 +187,8 @@ class DashboardPage(QWidget):
         self._marked_days: list[QDate] = []
 
         self.due_dates_panel = _ListPanel("My Deadlines", "No due dates yet.")
-        self.tasks_panel = _ListPanel("Project Progress", "No tasks or projects yet.")
+        #: Task and project completion statistics (goal 7).
+        self.progress_panel = ProgressPanel()
         self.meetings_panel = MeetingsPanel("Upcoming Meetings", "No upcoming meetings.")
         self.new_meeting_button = QPushButton("New meeting...")
         self.new_meeting_button.setToolTip(
@@ -198,7 +200,6 @@ class DashboardPage(QWidget):
 
         panels_column = QVBoxLayout()
         panels_column.addWidget(self.due_dates_panel, stretch=1)
-        panels_column.addWidget(self.tasks_panel, stretch=1)
         # Cards are taller than list lines: give the meetings the most room.
         panels_column.addWidget(self.meetings_panel, stretch=2)
 
@@ -213,8 +214,9 @@ class DashboardPage(QWidget):
         self._day_items: dict[date, list[tuple[str, str]]] = {}
         self.calendar.selectionChanged.connect(self._show_selected_day)
         calendar_column = QVBoxLayout()
-        calendar_column.addWidget(self.calendar, stretch=1)
+        calendar_column.addWidget(self.calendar, stretch=3)
         calendar_column.addWidget(self.day_label)
+        calendar_column.addWidget(self.progress_panel, stretch=4)
         main_row.addLayout(calendar_column, stretch=2)
         panels_widget = QWidget()
         panels_widget.setLayout(panels_column)
@@ -285,17 +287,7 @@ class DashboardPage(QWidget):
             deadlines.append(f"{late}{show_due(item, year=False)}: {what}")
         self.due_dates_panel.set_items(deadlines)
 
-        progress = []
-        for project in data["projects"]:
-            line = (
-                f"{project['name']} ({project['team_name']}): {project['percent_complete']:g}% done"
-            )
-            if project["overdue"]:
-                line += f", {project['overdue']} overdue"
-            if project["status"] == "completed":
-                line += " [completed]"
-            progress.append(line)
-        self.tasks_panel.set_items(progress)
+        self.progress_panel.show_data(data)
 
         self._mark_days(
             [due_day(item) for item, _what in dated],

@@ -29,6 +29,7 @@ from server.schemas.dashboard import (
     ProjectStats,
     SubtaskBrief,
     TaskBrief,
+    WeekCount,
     Workload,
 )
 from server.schemas.meeting import as_utc, to_meeting_out
@@ -45,6 +46,8 @@ RECENT_DAYS = 7
 UPCOMING_LIMIT = 5
 #: How many upcoming meetings ``meetings`` lists.
 MEETINGS_LIMIT = 10
+#: How many 7-day stretches ``overview.completed_by_week`` covers.
+TREND_WEEKS = 6
 
 
 def local_today() -> date:
@@ -126,6 +129,37 @@ def _percent(done: int, total: int) -> float:
     return round(done / total * 100, 1) if total else 0.0
 
 
+def _was_done_on_time(task: Task) -> bool | None:
+    """Whether a done task was marked done by its deadline: True, False, or
+    None when it isn't done or had no deadline.
+
+    By the exact moment when the task has one; a task from before deadlines
+    had times is on time if done on or before its due day (UTC).
+    """
+    if task.status != TaskStatus.DONE or task.completed_at is None:
+        return None
+    if task.due_at is not None:
+        return task.completed_at <= task.due_at
+    if task.due_date is not None:
+        return task.completed_at.date() <= task.due_date
+    return None
+
+
+def _completed_by_week(tasks: list[Task], now: datetime) -> list[WeekCount]:
+    """Tasks marked done in each of the last ``TREND_WEEKS`` 7-day stretches
+    ending now, oldest first. Rolling 7-day stretches rather than calendar
+    weeks: no week-start convention or time zone to disagree about."""
+    done_times = [t.completed_at for t in tasks if t.completed_at is not None]
+    weeks = []
+    for back in reversed(range(TREND_WEEKS)):
+        end = now - timedelta(days=7 * back)
+        start = end - timedelta(days=7)
+        weeks.append(
+            WeekCount(ends=end.date(), done=sum(1 for at in done_times if start < at <= end))
+        )
+    return weeks
+
+
 def build_dashboard(db: OrmSession, viewer: User, *, today: date, now: datetime) -> DashboardOut:
     """Assemble the dashboard for ``viewer``.
 
@@ -149,15 +183,18 @@ def build_dashboard(db: OrmSession, viewer: User, *, today: date, now: datetime)
     tasks = [task for project in projects for task in project.tasks]
     clock = Clock(today=today, now=now)
     open_tasks = [task for task in tasks if _is_open(task)]
-    open_subtasks = [s for task in tasks for s in task.subtasks if _is_open(s)]
+    all_subtasks = [s for task in tasks for s in task.subtasks]
+    open_subtasks = [s for s in all_subtasks if _is_open(s)]
     recent_cutoff = now - timedelta(days=RECENT_DAYS)
     meetings = meeting_service.upcoming_for(db, viewer, now=now)
 
+    on_time = [_was_done_on_time(t) for t in tasks]
+    task_counts = count_statuses(tasks)
     overview = Overview(
         teams=len(teams),
         active_projects=sum(1 for p in projects if p.status == ProjectStatus.ACTIVE),
         completed_projects=sum(1 for p in projects if p.status == ProjectStatus.COMPLETED),
-        tasks=count_statuses(tasks),
+        tasks=task_counts,
         overdue=sum(1 for t in tasks if _is_overdue(t, clock)),
         due_soon=sum(1 for t in tasks if _is_due_soon(t, clock)),
         unassigned_open=sum(1 for t in open_tasks if t.assignee_id is None),
@@ -165,6 +202,11 @@ def build_dashboard(db: OrmSession, viewer: User, *, today: date, now: datetime)
             1 for t in tasks if t.completed_at is not None and t.completed_at >= recent_cutoff
         ),
         upcoming_meetings=len(meetings),
+        subtasks=count_statuses(all_subtasks),
+        percent_complete=_percent(task_counts.done, task_counts.total),
+        completed_on_time=sum(1 for flag in on_time if flag is True),
+        completed_late=sum(1 for flag in on_time if flag is False),
+        completed_by_week=_completed_by_week(tasks, now),
     )
 
     project_names = {project.id: project.name for project in projects}
@@ -203,6 +245,16 @@ def build_dashboard(db: OrmSession, viewer: User, *, today: date, now: datetime)
                 tasks=counts,
                 percent_complete=_percent(counts.done, counts.total),
                 overdue=sum(1 for t in project.tasks if _is_overdue(t, clock)),
+                subtasks=count_statuses([s for t in project.tasks for s in t.subtasks]),
+                due_soon=sum(1 for t in project.tasks if _is_due_soon(t, clock)),
+                completed_recently=sum(
+                    1
+                    for t in project.tasks
+                    if t.completed_at is not None and t.completed_at >= recent_cutoff
+                ),
+                unassigned_open=sum(
+                    1 for t in project.tasks if _is_open(t) and t.assignee_id is None
+                ),
             )
         )
     project_stats.sort(
