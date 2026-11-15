@@ -15,6 +15,16 @@ dependencies = [
     "cryptography>=50",
 ]
 
+# Launch commands, the same on Windows and Linux (after `pip install -e .`).
+[project.scripts]
+kairos-server-headless = "server.main:serve"
+kairos-upgrade-db = "server.db.upgrade:main"
+
+# Window apps: no console window behind them on Windows.
+[project.gui-scripts]
+kairos-server = "server.gui:main"
+kairos-client = "client.main:main"
+
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",

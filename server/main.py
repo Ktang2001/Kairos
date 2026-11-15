@@ -126,6 +126,38 @@ def create_app() -> FastAPI:
 
 app = create_app()
 
+#: Where ``kairos-server-headless`` listens by default: the same as the server
+#: window (server/gui.py HOST and PORT; tests/server/test_launch.py checks).
+#: Not imported from there, so a machine without a display never loads Qt.
+HEADLESS_HOST = "0.0.0.0"
+HEADLESS_PORT = 8000
+
+
+def serve(argv: list[str] | None = None) -> None:
+    """Run the server without a window (``kairos-server-headless``): for a Linux
+    or Windows machine with no display, or a terminal session. Ctrl+C stops it.
+
+    The server window (``kairos-server``, server/gui.py) is the usual way; it
+    also finds a free port and shows the address to give teammates.
+    """
+    import argparse
+
+    import uvicorn
+
+    parser = argparse.ArgumentParser(
+        prog="kairos-server-headless", description="Run the Kairos server without a window."
+    )
+    parser.add_argument(
+        "--host", default=HEADLESS_HOST, help=f"address to listen on (default {HEADLESS_HOST})"
+    )
+    parser.add_argument(
+        "--port", type=int, default=HEADLESS_PORT, help=f"port (default {HEADLESS_PORT})"
+    )
+    args = parser.parse_args(argv)
+    # MERGE-CRITICAL: proxy_headers=False, as below and in server/gui.py.
+    uvicorn.run(app, host=args.host, port=args.port, proxy_headers=False)
+
+
 if __name__ == "__main__":
     import uvicorn
 
