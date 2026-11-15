@@ -207,6 +207,11 @@ def test_the_dashboard_loads_real_figures_from_the_server(qtbot, live_server) ->
     assert page.stat_overdue.value_label.text() == "1"
     assert page.stat_projects.value_label.text() == "1"
     assert "Late" in page.due_dates_panel.list_widget.item(0).text()
+    # Team Workload: Dana leads the team and holds its one (overdue) task.
+    [row] = page.workload_panel.rows
+    assert row.name_label.full_text == "Dana (you)"
+    assert row.figure_label.text() == "1 task"
+    assert row.detail_label.full_text == "1 overdue"
 
 
 def test_a_failed_load_shows_the_reason(qtbot, dead_server) -> None:

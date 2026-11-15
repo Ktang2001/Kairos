@@ -41,6 +41,7 @@ from client.views.time_text import (
     zone_name,
 )
 from client.views.widgets import ErrorLabel
+from client.views.workload_panel import WorkloadPanel
 
 #: Background for days with one of your deadlines: a translucent red, so the
 #: day number stays readable on light and dark themes. A background rather than
@@ -189,6 +190,8 @@ class DashboardPage(QWidget):
         self.due_dates_panel = _ListPanel("My Deadlines", "No due dates yet.")
         #: Task and project completion statistics (goal 7).
         self.progress_panel = ProgressPanel()
+        #: Open work per person across your teams (goals 1 and 7).
+        self.workload_panel = WorkloadPanel()
         self.meetings_panel = MeetingsPanel("Upcoming Meetings", "No upcoming meetings.")
         self.new_meeting_button = QPushButton("New meeting...")
         self.new_meeting_button.setToolTip(
@@ -199,9 +202,10 @@ class DashboardPage(QWidget):
         self.new_meeting_button.setVisible(meetings is not None)
 
         panels_column = QVBoxLayout()
-        panels_column.addWidget(self.due_dates_panel, stretch=1)
+        panels_column.addWidget(self.due_dates_panel, stretch=2)
+        panels_column.addWidget(self.workload_panel, stretch=3)
         # Cards are taller than list lines: give the meetings the most room.
-        panels_column.addWidget(self.meetings_panel, stretch=2)
+        panels_column.addWidget(self.meetings_panel, stretch=3)
 
         main_row = QHBoxLayout()
         #: What is on the day picked in the calendar (today to begin with): a
@@ -288,6 +292,8 @@ class DashboardPage(QWidget):
         self.due_dates_panel.set_items(deadlines)
 
         self.progress_panel.show_data(data)
+        session = getattr(self.viewmodel, "session", None)
+        self.workload_panel.show_data(data, session.user.get("id") if session else None)
 
         self._mark_days(
             [due_day(item) for item, _what in dated],
