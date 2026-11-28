@@ -56,7 +56,6 @@ from shared.statuses import ConflictStatus, ProjectStatus
 KEEP_CURRENT, KEEP_INCOMING, KEEP_BOTH = "current", "incoming", "both"
 
 
-
 class ConflictNotFound(Exception):
     """No such conflict, or the caller may not see it."""
 
