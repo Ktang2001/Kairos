@@ -118,7 +118,7 @@ def test_save_push_and_pull_between_two_people(
     _settle_files(qtbot, max_view)
     panel = max_view.files_panel
     assert panel.changes_list.item(0).text() == "New: Budget/plan.xlsx"
-    assert "1 changed files" in panel.status_label.text()
+    assert "1 changed file not saved" in panel.status_label.text()
 
     panel.message_input.setText("First budget")
     panel.save_button.click()

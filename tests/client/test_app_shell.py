@@ -17,6 +17,8 @@ def _no_dashboard_request(monkeypatch) -> None:
         raise ApiError("offline in this test")
 
     monkeypatch.setattr(ApiClient, "get_dashboard", offline)
+    # The Conflicts count in the menu loads at once too.
+    monkeypatch.setattr(ApiClient, "list_conflicts", offline)
 
 
 def _isolated_theme_manager(tmp_path) -> ThemeManager:
@@ -84,7 +86,7 @@ def test_non_admin_does_not_get_server_settings_nav(qtbot, monkeypatch, tmp_path
     qtbot.addWidget(shell)
 
     items = [shell.nav_list.item(i).text() for i in range(shell.nav_list.count())]
-    assert items == ["Dashboard", "Chat", "Teams", "Projects"]
+    assert items == ["Dashboard", "Chat", "Teams", "Projects", "Conflicts"]
     assert shell.server_settings_page is None
     assert shell.users_page is None
 
@@ -109,10 +111,18 @@ def test_admin_gets_server_settings_nav(qtbot, monkeypatch, tmp_path) -> None:
     qtbot.addWidget(shell)
 
     items = [shell.nav_list.item(i).text() for i in range(shell.nav_list.count())]
-    assert items == ["Dashboard", "Chat", "Teams", "Projects", "Users", "Server Settings"]
+    assert items == [
+        "Dashboard",
+        "Chat",
+        "Teams",
+        "Projects",
+        "Conflicts",
+        "Users",
+        "Server Settings",
+    ]
     assert shell.server_settings_page is not None
 
-    shell.nav_list.setCurrentRow(5)
+    shell.nav_list.setCurrentRow(6)
     assert shell.pages.currentWidget() is shell.server_settings_page
 
 
@@ -182,6 +192,9 @@ def test_teams_and_users_load_only_when_opened(qtbot, monkeypatch, tmp_path) -> 
     qtbot.waitUntil(lambda: shell.projects_viewmodel.loaded, timeout=5000)
 
     shell.nav_list.setCurrentRow(4)
+    assert shell.pages.currentWidget() is shell.conflicts_page
+
+    shell.nav_list.setCurrentRow(5)
     assert shell.pages.currentWidget() is shell.users_page
     qtbot.waitUntil(lambda: shell.users_viewmodel.loaded, timeout=5000)
     assert "list_users" in calls

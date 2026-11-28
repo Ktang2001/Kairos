@@ -24,7 +24,7 @@ from shared.roles import ROLE_ADMIN, ROLE_MEMBER, ROLE_PROJECT_LEAD
 from tests.client.conftest import SETUP_TIMEOUT, TEST_PASSWORD, set_live_role, unique_email
 
 WAIT_MS = 8000
-PROJECTS_ROW = 3  # Dashboard, Chat, Teams, Projects, [Users, Server Settings]
+PROJECTS_ROW = 3  # Dashboard, Chat, Teams, Projects, Conflicts, [Users, Server Settings]
 
 
 @dataclass

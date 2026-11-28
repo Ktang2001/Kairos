@@ -261,7 +261,8 @@ class ProjectFilesPanel(QWidget):
             word = "version" if state.ahead == 1 else "versions"
             parts.append(f"{state.ahead} saved {word} not pushed yet.")
         if state.changes:
-            parts.append(f"{len(state.changes)} changed files not saved as a version.")
+            count = len(state.changes)
+            parts.append(f"{count} changed file{'' if count == 1 else 's'} not saved as a version.")
         if not parts and state.folder is not None:
             parts.append("Up to date with the server.")
         if self.read_only:
