@@ -1,7 +1,9 @@
 """The Projects screen (context.md goals #4-#6, and the Gantt chart).
 
 Top: which team. Left: the team's projects, and -- for the team's lead or an
-admin -- creating, renaming, completing and deleting them. Right, for the
+admin -- creating, renaming, completing and deleting them, and choosing each
+project's own lead. A project's lead may rename, complete and reopen that one
+project (and delete its tasks and subtasks). Right, for the
 chosen project, two tabs:
 
 * **Tasks**: the task list, and an editor for the chosen (or a new) task:
@@ -201,6 +203,9 @@ class ProjectsView(QWidget):
         self.rename_project_button = QPushButton("Rename")
         self.complete_project_button = QPushButton("Mark completed")
         self.delete_project_button = QPushButton("Delete project")
+        #: Choosing a person here saves it straight away (no separate button).
+        self.project_lead_label = QLabel("Project lead")
+        self.project_lead_combo = QComboBox()
 
         create_row = QHBoxLayout()
         create_row.addWidget(self.new_project_input)
@@ -209,13 +214,19 @@ class ProjectsView(QWidget):
         rename_row.addWidget(self.rename_project_input)
         rename_row.addWidget(self.rename_project_button)
 
-        #: Only the team's lead or an admin sees these.
+        lead_row = QHBoxLayout()
+        lead_row.addWidget(self.project_lead_label)
+        lead_row.addWidget(self.project_lead_combo, stretch=1)
+
+        #: The team's lead or an admin sees all of these; the chosen project's
+        #: own lead sees renaming and completing (``_apply_permissions``).
         self.project_manage_panel = QWidget()
         manage = QVBoxLayout(self.project_manage_panel)
         manage.setContentsMargins(0, 0, 0, 0)
         manage.addLayout(create_row)
         manage.addLayout(rename_row)
         manage.addWidget(self.complete_project_button)
+        manage.addLayout(lead_row)
         manage.addWidget(self.delete_project_button)
 
         left_panel = QWidget()
@@ -300,6 +311,7 @@ class ProjectsView(QWidget):
         self.rename_project_input.returnPressed.connect(self._rename_project)
         self.complete_project_button.clicked.connect(self._toggle_project_completed)
         self.delete_project_button.clicked.connect(self._delete_project)
+        self.project_lead_combo.activated.connect(self._on_project_lead_chosen)
 
         self.tasks_table.itemSelectionChanged.connect(self._on_task_clicked)
         self.new_task_button.clicked.connect(self._start_new_task)
@@ -611,6 +623,8 @@ class ProjectsView(QWidget):
             summary += f"  -  {overdue} overdue"
         if project["status"] == "completed":
             summary += "  -  project completed"
+        if project.get("lead"):
+            summary += f"  -  led by {project['lead']['name']}"
         self.project_summary.setText(summary)
         self.project_progress.setValue(round(project.get("percent_complete", 0.0) * 10))
         self.project_progress.setFormat(project_progress_text(project))
@@ -621,6 +635,17 @@ class ProjectsView(QWidget):
         self.complete_project_button.setText(
             "Reopen project" if project["status"] == "completed" else "Mark completed"
         )
+        self._fill_project_lead(project)
+
+    def _fill_project_lead(self, project: dict) -> None:
+        """The project-lead picker: "No project lead" and the team's members."""
+        self.project_lead_combo.clear()
+        self.project_lead_combo.addItem("No project lead", None)
+        team = self.viewmodel.team
+        for member in team["members"] if team else []:
+            self.project_lead_combo.addItem(member["name"], member["id"])
+        lead_id = project["lead"]["id"] if project.get("lead") else None
+        self.project_lead_combo.setCurrentIndex(max(0, self.project_lead_combo.findData(lead_id)))
 
     def _fill_tasks(self) -> None:
         """The task table, with the open task selected.
@@ -811,15 +836,24 @@ class ProjectsView(QWidget):
         vm = self.viewmodel
         team = vm.team
         manages = team is not None and permissions.can_manage_projects(vm.me, team)
-        self.project_manage_panel.setVisible(manages)
+        leads = team is not None and permissions.can_lead_project(vm.me, team, vm.project)
+        has_project = vm.project is not None
+        self.project_manage_panel.setVisible(manages or (leads and has_project))
+        for widget in (self.new_project_input, self.create_project_button):
+            widget.setVisible(manages)
         for widget in (
             self.rename_project_input,
             self.rename_project_button,
             self.complete_project_button,
+        ):
+            widget.setVisible(leads and has_project)
+        for widget in (
+            self.project_lead_label,
+            self.project_lead_combo,
             self.delete_project_button,
         ):
-            widget.setVisible(manages and vm.project is not None)
-        can_delete = team is not None and permissions.can_delete_tasks(vm.me, team)
+            widget.setVisible(manages and has_project)
+        can_delete = team is not None and permissions.can_delete_tasks(vm.me, team, vm.project)
         self.delete_task_button.setVisible(can_delete and vm.task is not None)
         self.delete_subtask_button.setVisible(can_delete)
         self.saved_task_panel.setVisible(vm.task is not None)
@@ -843,7 +877,7 @@ class ProjectsView(QWidget):
         self.editor_box.setEnabled(not read_only)
         self.new_task_button.setEnabled(not read_only and not self.viewmodel.busy)
         vm = self.viewmodel
-        manages = vm.team is not None and permissions.can_manage_projects(vm.me, vm.team)
+        manages = vm.team is not None and permissions.can_lead_project(vm.me, vm.team, vm.project)
         self.read_only_label.setText(
             "This project is completed, so its tasks can't be changed. "
             + (
@@ -855,6 +889,8 @@ class ProjectsView(QWidget):
             else ""
         )
         self.read_only_label.setVisible(read_only)
+        # Choosing who leads it is still allowed: it changes the project, not its work.
+        self.project_lead_combo.setEnabled(not self.viewmodel.busy)
 
     def _keep_unsaved_edits(self, _message: str) -> None:
         """A save was refused because someone else saved first: keep what the
@@ -922,6 +958,16 @@ class ProjectsView(QWidget):
         project = self.viewmodel.project
         if project is not None:
             self.viewmodel.set_project_completed(project["status"] != "completed")
+
+    def _on_project_lead_chosen(self, index: int) -> None:
+        """The team's lead or an admin picked someone to lead the project."""
+        project = self.viewmodel.project
+        if self._filling or project is None or index < 0:
+            return
+        chosen = self.project_lead_combo.itemData(index)
+        current = project["lead"]["id"] if project.get("lead") else None
+        if chosen != current:
+            self.viewmodel.set_project_lead(chosen)
 
     def _delete_project(self) -> None:
         """After confirming, delete the chosen project and its tasks."""

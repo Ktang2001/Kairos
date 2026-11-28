@@ -6,6 +6,7 @@ from typing import TYPE_CHECKING, Annotated
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
+from server.schemas.user import UserOut, to_user_out
 from shared.statuses import ProjectStatus, TaskStatus
 from shared.text_rules import clean_display_text
 
@@ -27,13 +28,16 @@ class ProjectCreate(BaseModel):
 
     name: CleanText = Field(min_length=1, max_length=MAX_PROJECT_NAME_LENGTH)
     description: str | None = Field(default=None, max_length=MAX_PROJECT_DESCRIPTION_LENGTH)
+    #: The project's lead, a member of the team (optional).
+    lead_id: int | None = None
 
 
 class ProjectUpdate(BaseModel):
     """Body of PATCH /projects/{id}. Only the fields sent are changed.
 
     ``description`` may be sent as null to clear it; ``name`` and ``status``
-    may not, since a project always has both.
+    may not, since a project always has both. ``lead_id`` null means "no
+    project lead"; only the team's lead or an admin may change it.
     """
 
     model_config = ConfigDict(str_strip_whitespace=True)
@@ -41,6 +45,7 @@ class ProjectUpdate(BaseModel):
     name: CleanText | None = Field(default=None, min_length=1, max_length=MAX_PROJECT_NAME_LENGTH)
     description: str | None = Field(default=None, max_length=MAX_PROJECT_DESCRIPTION_LENGTH)
     status: ProjectStatus | None = None
+    lead_id: int | None = None
 
     @model_validator(mode="after")
     def required_fields_are_not_null(self) -> "ProjectUpdate":
@@ -67,6 +72,8 @@ class ProjectOut(BaseModel):
     status: ProjectStatus
     created_at: datetime
     tasks: StatusCounts
+    #: The project's own lead, if it has one (``Project.lead_id``).
+    lead: UserOut | None
     #: Project completion: done tasks / all tasks * 100, to one decimal place
     #: (``percent_done``). 0.0 for a project with no tasks.
     percent_complete: float
@@ -104,5 +111,6 @@ def to_project_out(project: "Project") -> ProjectOut:
         status=ProjectStatus(project.status),
         created_at=project.created_at,
         tasks=counts,
+        lead=to_user_out(project.lead) if project.lead else None,
         percent_complete=percent_done(counts.done, counts.total),
     )

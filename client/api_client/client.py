@@ -400,14 +400,26 @@ class ApiClient:
         """A team's projects, active first, each with its task counts."""
         return self._request("GET", f"/teams/{team_id}/projects")
 
-    def create_project(self, team_id: int, name: str, description: str | None = None) -> dict:
-        """Create a project in a team (its lead or an admin)."""
-        return self._request(
-            "POST", f"/teams/{team_id}/projects", json={"name": name, "description": description}
-        )
+    def create_project(
+        self,
+        team_id: int,
+        name: str,
+        description: str | None = None,
+        lead_id: int | None = None,
+    ) -> dict:
+        """Create a project in a team (its lead or an admin), optionally with a project lead."""
+        body = {"name": name, "description": description}
+        if lead_id is not None:
+            body["lead_id"] = lead_id
+        return self._request("POST", f"/teams/{team_id}/projects", json=body)
+
+    def get_project(self, project_id: int) -> dict:
+        """One project with its task counts, completion and lead."""
+        return self._request("GET", f"/projects/{project_id}")
 
     def update_project(self, project_id: int, **changes) -> dict:
-        """Change any of ``name``, ``description``, ``status`` (lead or admin)."""
+        """Change any of ``name``, ``description``, ``status`` (team lead, admin or the
+        project's lead) or ``lead_id`` (team lead or admin)."""
         return self._request("PATCH", f"/projects/{project_id}", json=changes)
 
     def delete_project(self, project_id: int) -> None:

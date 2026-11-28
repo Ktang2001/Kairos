@@ -24,8 +24,16 @@ class Project(Base):
     #: A ``shared.statuses.ProjectStatus`` value.
     status: Mapped[str]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    #: The project's own lead (decided 2026-11-28): a member of the team,
+    #: chosen by the team's lead or an admin, who runs this one project like a
+    #: team lead -- rename it, complete or reopen it, delete its tasks and
+    #: subtasks, resolve its file conflicts -- but cannot delete it or choose a
+    #: different project lead (``project_service``). Cleared when they leave
+    #: the team (``team_service._unassign_team_work``).
+    lead_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
 
     team: Mapped["Team"] = relationship()  # noqa: F821
+    lead: Mapped["User | None"] = relationship()  # noqa: F821
 
     #: ``delete-orphan``: deleting a project deletes its tasks (and, through
     #: ``Task.subtasks``, their subtasks). SQLite does not enforce foreign

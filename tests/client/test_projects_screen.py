@@ -908,3 +908,50 @@ def test_task_percent_copes_with_an_older_server() -> None:
     assert task_percent({"status": "done"}) == 100
     assert task_percent({"status": "in_progress"}) == 50
     assert task_percent({"status": "todo", "percent_complete": 0}) == 0
+
+
+# ------------------------------------------------ project leads (2026-11-28)
+
+
+def test_the_team_lead_chooses_the_project_lead(qtbot: QtBot, crew: Crew) -> None:
+    project = _project_with_tasks(crew)
+    view = _open(qtbot, crew.lead)
+    assert not view.project_lead_combo.isHidden()
+    index = view.project_lead_combo.findData(crew.member.user["id"])
+    view.project_lead_combo.setCurrentIndex(index)
+    view.project_lead_combo.activated.emit(index)
+    _settle(qtbot, view)
+
+    assert crew.lead.client.get_project(project["id"])["lead"]["id"] == crew.member.user["id"]
+    assert "led by Max" in view.project_summary.text()
+    assert view.project_lead_combo.currentData() == crew.member.user["id"]
+
+
+def test_a_project_lead_can_rename_and_complete_but_not_delete(qtbot: QtBot, crew: Crew) -> None:
+    project = crew.lead.client.create_project(
+        crew.team["id"], "Website", lead_id=crew.member.user["id"]
+    )
+    crew.lead.client.create_task(project["id"], title="Draft")
+    view = _open(qtbot, crew.member)
+
+    assert not view.project_manage_panel.isHidden()
+    assert not view.rename_project_button.isHidden()
+    assert not view.complete_project_button.isHidden()
+    assert view.create_project_button.isHidden()
+    assert view.delete_project_button.isHidden()
+    assert view.project_lead_combo.isHidden()
+
+    view.tasks_table.selectRow(0)
+    _settle(qtbot, view)
+    assert not view.delete_task_button.isHidden()
+
+    view.rename_project_input.setText("New Site")
+    view.rename_project_button.click()
+    _settle(qtbot, view)
+    assert crew.lead.client.list_projects(crew.team["id"])[0]["name"] == "New Site"
+
+
+def test_a_plain_member_sees_no_project_controls(qtbot: QtBot, crew: Crew) -> None:
+    _project_with_tasks(crew, {"title": "Draft"})
+    view = _open(qtbot, crew.member)
+    assert view.project_manage_panel.isHidden()

@@ -46,6 +46,14 @@ ERRORS: dict[type[Exception], tuple[int, str]] = {
     ),
     # Projects
     project_service.ProjectNotFound: (status.HTTP_404_NOT_FOUND, "Project not found"),
+    project_service.NotProjectLead: (
+        status.HTTP_403_FORBIDDEN,
+        "Only the project's lead, the team's lead or an admin can do this",
+    ),
+    project_service.ProjectLeadNotOnTeam: (
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        "The project lead must be a member of this team",
+    ),
     # Tasks, subtasks and dependencies
     task_service.TaskNotFound: (status.HTTP_404_NOT_FOUND, "Task not found"),
     task_service.SubtaskNotFound: (status.HTTP_404_NOT_FOUND, "Subtask not found"),

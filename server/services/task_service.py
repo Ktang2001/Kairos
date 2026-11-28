@@ -5,7 +5,9 @@ Permissions come from the team that owns the task's project:
 * Any member of that team (or an admin) may create, view and edit tasks and
   subtasks: title, description, assignee, start and due dates, status. They may
   also add and remove dependencies between tasks.
-* Only the team's lead or an admin may delete tasks and subtasks.
+* Only the team's lead, an admin or the project's own lead may delete tasks
+  and subtasks (``project_service.can_lead_project``; the project lead since
+  2026-11-28).
 * Anyone else gets ``TaskNotFound``/``SubtaskNotFound``, never a 403, so ids
   cannot be probed -- the same rule as teams and projects.
 
@@ -46,7 +48,7 @@ from server.models.subtask import Subtask
 from server.models.task import Task
 from server.models.team import Team
 from server.models.user import User
-from server.services import project_service, team_service
+from server.services import project_service
 from shared.statuses import (
     ProjectStatus,
     TaskStatus,
@@ -298,10 +300,11 @@ def update_task(db: OrmSession, task_id: int, actor: User, changes: dict[str, An
 
 
 def delete_task(db: OrmSession, task_id: int, actor: User) -> None:
-    """Delete a task, its subtasks and its dependency links. Lead or admin only."""
+    """Delete a task, its subtasks and its dependency links. Team lead, admin or
+    project lead only."""
     task, team = get_visible_task(db, task_id, actor)
-    if not team_service.can_manage(team, actor):
-        raise team_service.NotTeamManager(team.id)
+    if not project_service.can_lead_project(task.project, team, actor):
+        raise project_service.NotProjectLead(task.project_id)
     _require_open(task.project)
     db.delete(task)
     db.commit()
@@ -427,10 +430,10 @@ def update_subtask(db: OrmSession, subtask_id: int, actor: User, changes: dict[s
 
 
 def delete_subtask(db: OrmSession, subtask_id: int, actor: User) -> None:
-    """Delete a subtask. Lead or admin only."""
+    """Delete a subtask. Team lead, admin or project lead only."""
     subtask, team = _get_visible_subtask(db, subtask_id, actor)
-    if not team_service.can_manage(team, actor):
-        raise team_service.NotTeamManager(team.id)
+    if not project_service.can_lead_project(subtask.task.project, team, actor):
+        raise project_service.NotProjectLead(subtask.task.project_id)
     _require_open(subtask.task.project)
     db.delete(subtask)
     db.commit()
