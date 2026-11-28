@@ -31,6 +31,11 @@ dev = [
     "ruff>=0.6",
 ]
 
+# Building the installers (release/build.py, docs/RELEASING.md).
+build = [
+    "pyinstaller>=6.11,<7",
+]
+
 [build-system]
 requires = ["setuptools>=68"]
 build-backend = "setuptools.build_meta"

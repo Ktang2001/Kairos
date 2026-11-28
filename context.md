@@ -101,10 +101,12 @@ Kairos/
 │   ├── crypto.py           # at-rest encryption primitives (Fernet for text, chunked AESGCM for files) - see Section 3
 │   ├── email_sender.py     # sends the 2FA code via Gmail SMTP (stdlib smtplib) - needs KAIROS_SMTP_USER/KAIROS_SMTP_PASSWORD env vars
 │   ├── log_redaction.py    # hides token= values in uvicorn's logs
-│   └── gui.py              # the hosting teammate's own window: start/stop the backend, local server-settings panel
+│   └── gui.py              # the hosting teammate's own window: start/stop the backend, local server-settings panel, "Make admin", --start
 ├── shared/                # types/constants shared by client and server (chat_enums.py; discovery.py - LAN auto-discovery packet format; roles.py; statuses.py;
 │                           #   account_rules.py, text_rules.py, date_rules.py - input limits both sides enforce; file_names.py - folder names that work on every OS)
 ├── scripts/               # one-off dev tooling, not part of the app itself (e.g. install_linux_desktop_entries.py)
+├── release/               # building the installers: build.py, kairos.spec (PyInstaller), entry_*.py, make_icons.py, windows/installer.iss, linux/ (AppImage), notes/<tag>.md
+├── .github/workflows/     # build.yml: tests + installers on Windows and Linux; draft release for v* tags
 ├── tests/
 │   ├── client/             # pytest-qt, QT_QPA_PLATFORM=offscreen for headless runs
 │   ├── server/
@@ -168,6 +170,6 @@ TLS trust model — accepted limitation, not a bug: trust-on-first-use (server/t
 At-rest encryption key scope — accepted limitation, not a bug: `server/db/kairos.key` protects the DB and upload folder if they're copied out on their own (a backup, a stolen drive). It does not protect against a full compromise of the host machine, since the running server needs that key readable to do its job and the key sits right next to what it encrypts. No backfill migration exists for data written before this change - pre-existing plaintext rows/files from earlier testing are expected to become unreadable (accepted - dev/test data only).
 Project files are not encrypted at rest — accepted limitation (decided 2026-11-28): unlike chat attachments, each project's file repository is an ordinary git repository on the host, so any git tool can open and recover it. Anyone with the host's disk can read them; use the host operating system's own disk encryption (BitLocker on Windows, LUKS on Linux) if that matters. A deleted project's repository stays on disk under `project-files/`; delete it by hand if it must go.
 Project files need git on every computer — accepted: Windows doesn't include it (git-scm.com). LibreOffice is optional (page pictures only). Office files are binary, so any two edits of the same file between pulls are a conflict for a lead to decide - expected, not a bug. Repositories grow with every saved version of large files; one push is capped at the server's upload limit (200 MB default). On Windows a file open in Office blocks pull/restore until closed (the app says so).
-Packaging/distribution plan for the native app on Windows and Linux (e.g., PyInstaller, Briefcase) — still open.
+Packaging/distribution — resolved 2026-11-28 (first release, v0.1.0): PyInstaller builds each program (release/kairos.spec), wrapped as a per-user Inno Setup installer on Windows and an AppImage on Linux (release/build.py), by GitHub Actions on Windows and Ubuntu 22.04 (.github/workflows/build.yml): every pull request builds them, and a pushed `v*` tag also makes a draft pre-release. How to release: docs/RELEASING.md. Installed programs keep their files in the person's data folder (`%LOCALAPPDATA%\Kairos\Server`, `~/.local/share/kairos-server`; shared/app_dirs.py, server/db/config.py `DATA_DIR`, overridable with `KAIROS_DATA_DIR`), write their output to a log file (no console), and the installed server creates/upgrades its own database at start after backing it up (server/db/upgrade.py) — from source the refusal in schema_check.py still applies. The first admin is made in the server window's "Administrators" box (user_service.make_admin_by_email), since there's no `python -m server.seed` in an installed program. Not code-signed yet: Windows SmartScreen warns on first run.
 
 If you (the AI agent) hit one of these while working, stop and ask rather than assuming.
