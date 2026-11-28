@@ -67,6 +67,18 @@ class ProjectOut(BaseModel):
     status: ProjectStatus
     created_at: datetime
     tasks: StatusCounts
+    #: Project completion: done tasks / all tasks * 100, to one decimal place
+    #: (``percent_done``). 0.0 for a project with no tasks.
+    percent_complete: float
+
+
+def percent_done(done: int, total: int) -> float:
+    """Done / total * 100, to one decimal place; 0.0 when there is nothing to do.
+
+    The one place a project's completion is worked out: the Projects screen
+    (``ProjectOut``) and the dashboard (``ProjectStats``) both use it.
+    """
+    return round(done / total * 100, 1) if total else 0.0
 
 
 def count_statuses(tasks: Iterable["Task"]) -> StatusCounts:
@@ -83,6 +95,7 @@ def count_statuses(tasks: Iterable["Task"]) -> StatusCounts:
 
 
 def to_project_out(project: "Project") -> ProjectOut:
+    counts = count_statuses(project.tasks)
     return ProjectOut(
         id=project.id,
         team_id=project.team_id,
@@ -90,5 +103,6 @@ def to_project_out(project: "Project") -> ProjectOut:
         description=project.description,
         status=ProjectStatus(project.status),
         created_at=project.created_at,
-        tasks=count_statuses(project.tasks),
+        tasks=counts,
+        percent_complete=percent_done(counts.done, counts.total),
     )

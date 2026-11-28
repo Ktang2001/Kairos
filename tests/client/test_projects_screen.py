@@ -832,3 +832,79 @@ def test_a_project_completed_mid_edit_refuses_the_save_and_turns_read_only(
     assert "This project is completed" in view.error_label.text()
     assert not view.editor_box.isEnabled()
     assert crew.lead.client.list_tasks(project["id"])[0]["title"] == "Draft"
+
+
+# ------------------------------------------- completion slider (2026-11-28)
+
+
+def test_the_slider_and_the_status_move_together(qtbot: QtBot, crew: Crew) -> None:
+    _project_with_tasks(crew, {"title": "Draft"})
+    view = _open(qtbot, crew.member)
+    view.tasks_table.selectRow(0)
+    _settle(qtbot, view)
+    assert (view.progress_spin.value(), view.status_combo.currentData()) == (0, "todo")
+
+    view.progress_slider.setValue(40)
+    assert view.progress_spin.value() == 40
+    assert view.status_combo.currentData() == "in_progress"
+    view.progress_slider.setValue(100)
+    assert view.status_combo.currentData() == "done"
+    view.progress_slider.setValue(0)
+    assert view.status_combo.currentData() == "todo"
+
+    view.status_combo.setCurrentIndex(view.status_combo.findData("done"))
+    assert view.progress_slider.value() == 100
+    view.status_combo.setCurrentIndex(view.status_combo.findData("in_progress"))
+    assert view.progress_slider.value() == 50
+    view.progress_spin.setValue(70)
+    assert view.progress_slider.value() == 70
+
+
+def test_the_slider_is_saved_and_shown_in_the_list(qtbot: QtBot, crew: Crew) -> None:
+    project = _project_with_tasks(crew, {"title": "Draft"})
+    view = _open(qtbot, crew.member)
+    view.tasks_table.selectRow(0)
+    _settle(qtbot, view)
+
+    view.progress_slider.setValue(65)
+    view.save_task_button.click()
+    _settle(qtbot, view)
+
+    [task] = crew.lead.client.list_tasks(project["id"])
+    assert (task["percent_complete"], task["status"]) == (65, "in_progress")
+    progress_column = view.tasks_table.columnCount() - 1
+    assert view.tasks_table.item(0, progress_column).text() == "65%"
+    assert view.progress_spin.value() == 65
+
+
+def test_a_new_task_can_be_created_part_done(qtbot: QtBot, crew: Crew) -> None:
+    project = _project_with_tasks(crew)
+    view = _open(qtbot, crew.member)
+    _fill_task(view, "Report")
+    view.progress_slider.setValue(30)
+    view.save_task_button.click()
+    _settle(qtbot, view)
+    [task] = crew.lead.client.list_tasks(project["id"])
+    assert (task["percent_complete"], task["status"]) == (30, "in_progress")
+
+
+def test_the_project_bar_shows_done_tasks_over_all_tasks(qtbot: QtBot, crew: Crew) -> None:
+    _project_with_tasks(
+        crew,
+        {"title": "A", "status": "done"},
+        {"title": "B", "percent_complete": 90},
+        {"title": "C"},
+        {"title": "D", "status": "done"},
+    )
+    view = _open(qtbot, crew.member)
+    assert view.project_progress.value() == 500
+    assert view.project_progress.format() == "2 of 4 tasks complete (50%)"
+    assert "2/4 done · 50%" in view.projects_list.item(0).text()
+
+
+def test_task_percent_copes_with_an_older_server() -> None:
+    from client.views.projects_view import task_percent
+
+    assert task_percent({"status": "done"}) == 100
+    assert task_percent({"status": "in_progress"}) == 50
+    assert task_percent({"status": "todo", "percent_complete": 0}) == 0

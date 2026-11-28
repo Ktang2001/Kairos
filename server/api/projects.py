@@ -122,7 +122,9 @@ def create_task(
             assignee_id=payload.assignee_id,
             start_date=payload.start_date,
             due_date=payload.due_date,
-            status=payload.status,
+            # Left out means "not sent", so a slider value alone decides the status.
+            status=payload.status if "status" in payload.model_fields_set else None,
+            percent_complete=payload.percent_complete,
         )
     except KNOWN_ERRORS as exc:
         raise http_error(exc) from None

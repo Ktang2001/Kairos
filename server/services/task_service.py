@@ -26,6 +26,10 @@ A completed project is read-only: its tasks, subtasks and dependencies can be
 viewed but not created, changed or deleted (``ProjectCompleted``) until the
 team's lead or an admin reopens it. Decided 2026-10-26; before, finished
 projects quietly kept accepting new work.
+
+A task's completion slider (``percent_complete``, 0-100) and its status are
+linked (decided 2026-11-28; ``shared.statuses``): setting either one sets the
+other, and a change that sends both must agree (``ProgressDisagreesWithStatus``).
 """
 
 from collections import deque
@@ -43,7 +47,12 @@ from server.models.task import Task
 from server.models.team import Team
 from server.models.user import User
 from server.services import project_service, team_service
-from shared.statuses import ProjectStatus, TaskStatus
+from shared.statuses import (
+    ProjectStatus,
+    TaskStatus,
+    percent_for_status,
+    status_for_percent,
+)
 
 
 def utcnow() -> datetime:
@@ -85,6 +94,11 @@ class TaskChanged(Exception):
 
 class SubtaskChanged(Exception):
     """Someone else saved the subtask after the version this edit started from."""
+
+
+class ProgressDisagreesWithStatus(Exception):
+    """A change sent both a slider value and a status, and they mean different
+    things (e.g. done at 40 %)."""
 
 
 def _check_version(item: Task | Subtask, changes: dict[str, Any], error: type[Exception]) -> None:
@@ -153,6 +167,24 @@ def _apply_status(task: Task, status: TaskStatus) -> None:
     task.status = status
 
 
+def _apply_progress(task: Task, status: TaskStatus | None, percent: int | None) -> None:
+    """Set the status and/or the completion slider, keeping the two linked.
+
+    A slider value decides the status (0 to do, 1-99 in progress, 100 done).
+    A status on its own moves the slider (``percent_for_status``). ``None``
+    means "not sent"; with neither sent nothing changes.
+    """
+    if percent is not None:
+        implied = status_for_percent(percent)
+        if status is not None and status != implied:
+            raise ProgressDisagreesWithStatus(task.id)
+        task.percent_complete = percent
+        _apply_status(task, implied)
+    elif status is not None:
+        task.percent_complete = percent_for_status(status, task.percent_complete)
+        _apply_status(task, status)
+
+
 def _reload_task(db: OrmSession, task_id: int) -> Task:
     """The task as just committed, with everything the response needs loaded."""
     task = db.scalar(_task_query().where(Task.id == task_id))
@@ -194,9 +226,14 @@ def create_task(
     assignee_id: int | None,
     start_date: date | None,
     due_date: date | None,
-    status: TaskStatus,
+    status: TaskStatus | None,
+    percent_complete: int | None = None,
 ) -> Task:
-    """Create a task in a project the actor can see. The assignee must be on the team."""
+    """Create a task in a project the actor can see. The assignee must be on the team.
+
+    ``status`` and ``percent_complete`` are None when not sent; with neither,
+    the task starts to do at 0 %.
+    """
     project, team = project_service.get_visible_project(db, project_id, actor)
     _require_open(project)
     _check_assignee(team, assignee_id)
@@ -209,8 +246,9 @@ def create_task(
         start_date=start_date,
         due_date=due_date,
         status=TaskStatus.TODO,
+        percent_complete=0,
     )
-    _apply_status(task, status)
+    _apply_progress(task, status, percent_complete)
     db.add(task)
     db.commit()
     return _reload_task(db, task.id)
@@ -248,11 +286,9 @@ def update_task(db: OrmSession, task_id: int, actor: User, changes: dict[str, An
         _check_assignee(team, changes["assignee_id"])
     _check_dates(task, changes)
 
+    _apply_progress(task, changes.pop("status", None), changes.pop("percent_complete", None))
     for field, value in changes.items():
-        if field == "status":
-            _apply_status(task, value)
-        else:
-            setattr(task, field, value)
+        setattr(task, field, value)
     # Every request that changes data holds the database's write lock from its
     # first read (server/db/session.py), so the check above and this bump
     # can't interleave with another save.

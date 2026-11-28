@@ -5,11 +5,14 @@ admin -- creating, renaming, completing and deleting them. Right, for the
 chosen project, two tabs:
 
 * **Tasks**: the task list, and an editor for the chosen (or a new) task:
-  title, description, who it's assigned to, start and due dates, status, the
-  tasks it waits on, and its subtasks (tick them off as they're done, and
-  give each one an assignee and dates).
+  title, description, who it's assigned to, start and due dates, status, its
+  completion slider (linked to the status: 0 % to do, 1-99 % in progress,
+  100 % done), the tasks it waits on, and its subtasks (tick them off as
+  they're done, and give each one an assignee and dates).
 * **Gantt**: the project's timeline (``client.views.gantt_chart``). Clicking a
   bar opens that task on the Tasks tab.
+
+Under the project's name, a bar shows its completion: done tasks / all tasks.
 
 Actions you can't take are hidden, not just disabled (see
 ``client.viewmodels.permissions``); the server enforces the rules anyway.
@@ -35,8 +38,11 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QScrollArea,
+    QSlider,
+    QSpinBox,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -57,13 +63,14 @@ from client.views.gantt_chart import GanttChart, parse_day
 from client.views.teams_view import ask_yes_no
 from client.views.widgets import ElidedLabel, ErrorLabel
 from shared.date_rules import EARLIEST_TASK_DATE, LATEST_TASK_DATE
+from shared.statuses import TaskStatus, percent_for_status, status_for_percent
 
 ID_ROLE = Qt.ItemDataRole.UserRole
 #: A subtask item's bare title (its text also shows the assignee and dates).
 TITLE_ROLE = Qt.ItemDataRole.UserRole + 1
 
 #: Task list columns.
-TASK_COLUMNS = ("Title", "Assigned to", "Start", "Due", "Status", "Subtasks")
+TASK_COLUMNS = ("Title", "Assigned to", "Start", "Due", "Status", "Subtasks", "Progress")
 
 #: The editor holds a brand-new task, not one from the list.
 NEW_TASK = "new"
@@ -100,6 +107,21 @@ def subtask_label(subtask: dict) -> str:
     elif start:
         details.append(f"from {start:%b %d}")
     return subtask["title"] + (f"  ({', '.join(details)})" if details else "")
+
+
+def task_percent(task: dict) -> int:
+    """A task's completion slider. A server from before the slider sends none,
+    so fall back to what its status means."""
+    if "percent_complete" in task:
+        return task["percent_complete"]
+    return percent_for_status(TaskStatus(task["status"]), 0)
+
+
+def project_progress_text(project: dict) -> str:
+    """The completion bar's words, e.g. "3 of 8 tasks complete (37.5%)"."""
+    counts = project["tasks"]
+    percent = project.get("percent_complete", 0.0)
+    return f"{counts['done']} of {counts['total']} tasks complete ({percent:g}%)"
 
 
 def _qdate(value: date) -> QDate:
@@ -210,6 +232,11 @@ class ProjectsView(QWidget):
         self.project_title = ElidedLabel()
         self.project_title.setStyleSheet("font-size: 16px; font-weight: 600;")
         self.project_summary = QLabel()
+        #: Project completion: done tasks / all tasks. Tenths of a percent, so
+        #: 37.5 % fills exactly that far.
+        self.project_progress = QProgressBar()
+        self.project_progress.setRange(0, 1000)
+        self.project_progress.setTextVisible(True)
         #: Shown for a completed project, whose work is read-only.
         self.read_only_label = QLabel()
         self.read_only_label.setWordWrap(True)
@@ -224,6 +251,7 @@ class ProjectsView(QWidget):
         project_layout.setContentsMargins(0, 0, 0, 0)
         project_layout.addWidget(self.project_title)
         project_layout.addWidget(self.project_summary)
+        project_layout.addWidget(self.project_progress)
         project_layout.addWidget(self.read_only_label)
         project_layout.addWidget(self.tabs, stretch=1)
 
@@ -301,12 +329,18 @@ class ProjectsView(QWidget):
             self.description_input.textChanged,
             self.assignee_combo.currentIndexChanged,
             self.status_combo.currentIndexChanged,
+            self.progress_spin.valueChanged,
             self.start_input.check.toggled,
             self.start_input.edit.dateChanged,
             self.due_input.check.toggled,
             self.due_input.edit.dateChanged,
         ):
             signal.connect(self._mark_dirty)
+        # The slider, its number box and the status stay in step (shared/statuses.py).
+        self.progress_slider.valueChanged.connect(self.progress_spin.setValue)
+        self.progress_spin.valueChanged.connect(self.progress_slider.setValue)
+        self.progress_spin.valueChanged.connect(self._on_progress_moved)
+        self.status_combo.currentIndexChanged.connect(self._on_status_chosen)
 
         self.zoom_in_button.clicked.connect(lambda: self.gantt_chart.zoom(1))
         self.zoom_out_button.clicked.connect(lambda: self.gantt_chart.zoom(-1))
@@ -360,6 +394,16 @@ class ProjectsView(QWidget):
         self.status_combo = QComboBox()
         for value, label in STATUS_LABELS.items():
             self.status_combo.addItem(label, value)
+        # The completion slider, with a box for typing an exact percentage.
+        self.progress_slider = QSlider(Qt.Orientation.Horizontal)
+        self.progress_slider.setRange(0, 100)
+        self.progress_slider.setPageStep(10)
+        self.progress_spin = QSpinBox()
+        self.progress_spin.setRange(0, 100)
+        self.progress_spin.setSuffix("%")
+        progress_row = QHBoxLayout()
+        progress_row.addWidget(self.progress_slider, stretch=1)
+        progress_row.addWidget(self.progress_spin)
         self.save_task_button = QPushButton("Create task")
         self.delete_task_button = QPushButton("Delete task")
 
@@ -370,6 +414,7 @@ class ProjectsView(QWidget):
         form.addRow("Dates", self.start_input)
         form.addRow("", self.due_input)
         form.addRow("Status", self.status_combo)
+        form.addRow("Progress", progress_row)
         task_buttons = QHBoxLayout()
         task_buttons.addWidget(self.save_task_button)
         task_buttons.addStretch()
@@ -521,7 +566,10 @@ class ProjectsView(QWidget):
         self.projects_list.clear()
         for project in vm.projects:
             counts = project["tasks"]
-            text = f"{project['name']}  ({counts['done']}/{counts['total']} done)"
+            text = f"{project['name']}  ({counts['done']}/{counts['total']} done"
+            if "percent_complete" in project:
+                text += f" · {project['percent_complete']:.0f}%"
+            text += ")"
             if project["status"] == "completed":
                 text += "  [completed]"
             item = QListWidgetItem(text)
@@ -564,6 +612,8 @@ class ProjectsView(QWidget):
         if project["status"] == "completed":
             summary += "  -  project completed"
         self.project_summary.setText(summary)
+        self.project_progress.setValue(round(project.get("percent_complete", 0.0) * 10))
+        self.project_progress.setFormat(project_progress_text(project))
         # Auto-refresh must not wipe out a new name the user is typing.
         if project["id"] != self._shown_project_id or not self.rename_project_input.isModified():
             self.rename_project_input.setText(project["name"])
@@ -629,6 +679,7 @@ class ProjectsView(QWidget):
                 show_date(task["due_date"]),
                 STATUS_LABELS.get(task["status"], task["status"]),
                 subtasks,
+                f"{task_percent(task)}%",
             )
             for column, text in enumerate(cells):
                 item = QTableWidgetItem(text)
@@ -658,6 +709,7 @@ class ProjectsView(QWidget):
         self.due_input.set_value(parse_day(task["due_date"]) if task else None)
         status = task["status"] if task else "todo"
         self.status_combo.setCurrentIndex(max(0, self.status_combo.findData(status)))
+        self.progress_spin.setValue(task_percent(task) if task else 0)
         self._pending_assignee = task["assignee"]["id"] if task and task["assignee"] else None
 
     def _fill_assignees(self, keep_choice: bool) -> None:
@@ -818,6 +870,25 @@ class ProjectsView(QWidget):
         if not self._filling:
             self._subtask_dirty = True
 
+    def _on_progress_moved(self, percent: int) -> None:
+        """The slider moved: show the status it means (0 to do, 100 done, else in progress)."""
+        if self._filling:
+            return
+        status = status_for_percent(percent)
+        index = self.status_combo.findData(str(status))
+        if index >= 0 and index != self.status_combo.currentIndex():
+            self.status_combo.setCurrentIndex(index)
+
+    def _on_status_chosen(self, index: int) -> None:
+        """The status was picked: move the slider to match (to do 0, done 100;
+        in progress keeps a part-done value, else starts half way)."""
+        if self._filling or index < 0:
+            return
+        status = TaskStatus(self.status_combo.itemData(index))
+        percent = percent_for_status(status, self.progress_spin.value())
+        if percent != self.progress_spin.value():
+            self.progress_spin.setValue(percent)
+
     def _mark_dirty(self, *_args) -> None:
         """The user changed an editor field (ignored while the screen refills it)."""
         if not self._filling:
@@ -905,6 +976,7 @@ class ProjectsView(QWidget):
             "start_date": self.start_input.value(),
             "due_date": self.due_input.value(),
             "status": self.status_combo.currentData(),
+            "percent_complete": self.progress_spin.value(),
         }
 
     def _save_task(self) -> None:

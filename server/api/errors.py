@@ -81,6 +81,10 @@ ERRORS: dict[type[Exception], tuple[int, str]] = {
         status.HTTP_404_NOT_FOUND,
         "This task does not depend on that task",
     ),
+    task_service.ProgressDisagreesWithStatus: (
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        "The status and completion percentage disagree (0% = To do, 100% = Done)",
+    ),
     # Users (admin)
     user_service.UserNotFound: (status.HTTP_404_NOT_FOUND, "User not found"),
     user_service.CannotChangeOwnRole: (
