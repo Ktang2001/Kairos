@@ -502,7 +502,13 @@ def test_without_git_on_the_host_the_app_is_told_why(
 ) -> None:
     monkeypatch.setattr(git_store, "find_git", lambda: None)
     body = client.get(f"/projects/{project['id']}/files", headers=member.headers).json()
-    assert body == {"git_available": False, "head": None, "task_folders": {}}
+    assert body == {
+        "files_id": body["files_id"],
+        "git_available": False,
+        "head": None,
+        "task_folders": {},
+    }
+    assert len(body["files_id"]) == 32
     response = client.get(f"/projects/{project['id']}/files/bundle", headers=member.headers)
     assert response.status_code == 503
     assert "git-scm.com" in response.json()["detail"]

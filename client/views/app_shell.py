@@ -1,4 +1,4 @@
-from PySide6.QtCore import QObject, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, QSettings, QTimer, Signal, Slot
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -64,6 +64,8 @@ class AppShell(QMainWindow):
         parent: QWidget | None = None,
         role: str | None = None,
         on_session_expired=None,
+        server_id: str | None = None,
+        settings: QSettings | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Kairos")
@@ -102,13 +104,14 @@ class AppShell(QMainWindow):
                 "email": "",
                 "role": role or (ROLE_ADMIN if is_admin else ROLE_MEMBER),
             },
+            server_id=server_id,
         )
         self.dashboard_viewmodel = DashboardViewModel(session, parent=self)
         self.dashboard_page = DashboardPage(self.dashboard_viewmodel)
         self.teams_viewmodel = TeamsViewModel(session, parent=self)
         self.teams_page = TeamsView(self.teams_viewmodel)
         self.projects_viewmodel = ProjectsViewModel(session, parent=self)
-        self.projects_page = ProjectsView(self.projects_viewmodel)
+        self.projects_page = ProjectsView(self.projects_viewmodel, files_settings=settings)
 
         self.pages = QStackedWidget()
         self.pages.addWidget(self.dashboard_page)
@@ -179,6 +182,7 @@ class AppShell(QMainWindow):
         if self.api_client.on_session_expired == self._report_session_expired:
             self.api_client.on_session_expired = None
         self.refresh_timer.stop()
+        self.projects_page.files_viewmodel.cleanup()
         super().closeEvent(event)
 
     def _on_nav_changed(self, index: int) -> None:

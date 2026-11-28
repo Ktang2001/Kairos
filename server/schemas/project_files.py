@@ -11,9 +11,11 @@ class FilesInfoOut(BaseModel):
     ``git_available`` is False when the hosting computer has no (new enough)
     git; the client then explains instead of offering push and pull.
     ``head`` is the newest version on the server. ``task_folders`` maps each
-    task id (as text) to its folder's name.
+    task id (as text) to its folder's name. ``files_id`` names this project's
+    files, so a copy on someone's computer can check it belongs to this project.
     """
 
+    files_id: str
     git_available: bool
     head: str | None
     task_folders: dict[str, str]

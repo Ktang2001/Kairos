@@ -58,7 +58,10 @@ def files_info(
     except git_store.GitError as exc:
         raise _git_failed(exc) from None
     return FilesInfoOut(
-        git_available=found.git_available, head=found.head, task_folders=found.task_folders
+        files_id=found.files_id,
+        git_available=found.git_available,
+        head=found.head,
+        task_folders=found.task_folders,
     )
 
 

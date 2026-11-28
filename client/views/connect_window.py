@@ -352,6 +352,7 @@ class ConnectWindow(QMainWindow):
             theme_manager=self.theme_manager,
             role=role,
             on_session_expired=self._on_session_expired,
+            server_id=self._current_server.id if self._current_server else None,
         )
         self._app_shell.show()
         self.hide()

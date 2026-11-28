@@ -4,7 +4,7 @@ Top: which team. Left: the team's projects, and -- for the team's lead or an
 admin -- creating, renaming, completing and deleting them, and choosing each
 project's own lead. A project's lead may rename, complete and reopen that one
 project (and delete its tasks and subtasks). Right, for the
-chosen project, two tabs:
+chosen project, three tabs:
 
 * **Tasks**: the task list, and an editor for the chosen (or a new) task:
   title, description, who it's assigned to, start and due dates, status, its
@@ -13,6 +13,9 @@ chosen project, two tabs:
   they're done, and give each one an assignee and dates).
 * **Gantt**: the project's timeline (``client.views.gantt_chart``). Clicking a
   bar opens that task on the Tasks tab.
+* **Files**: the project's documents, on this computer and the server, with
+  every saved version (``client.views.project_files_panel``). Each task has a
+  folder; "Open task folder" in the task editor opens it.
 
 Under the project's name, a bar shows its completion: done tasks / all tasks.
 
@@ -25,7 +28,7 @@ while you are typing in it.
 from collections.abc import Callable
 from datetime import date
 
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate, QSettings, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -55,6 +58,7 @@ from PySide6.QtWidgets import (
 
 from client.api_client import is_connection_error
 from client.viewmodels import permissions
+from client.viewmodels.project_files_viewmodel import ProjectFilesViewModel
 from client.viewmodels.projects_viewmodel import (
     MAX_PROJECT_NAME_LENGTH,
     MAX_TITLE_LENGTH,
@@ -62,6 +66,7 @@ from client.viewmodels.projects_viewmodel import (
     ProjectsViewModel,
 )
 from client.views.gantt_chart import GanttChart, parse_day
+from client.views.project_files_panel import ProjectFilesPanel
 from client.views.teams_view import ask_yes_no
 from client.views.widgets import ElidedLabel, ErrorLabel
 from shared.date_rules import EARLIEST_TASK_DATE, LATEST_TASK_DATE
@@ -165,9 +170,18 @@ class OptionalDateEdit(QWidget):
 class ProjectsView(QWidget):
     """The Projects tab. Display only; ProjectsViewModel holds the logic."""
 
-    def __init__(self, viewmodel: ProjectsViewModel, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        viewmodel: ProjectsViewModel,
+        parent: QWidget | None = None,
+        files_settings: QSettings | None = None,
+    ) -> None:
         super().__init__(parent)
         self.viewmodel = viewmodel
+        #: The Files tab's own view model (where this server's files go is a setting).
+        self.files_viewmodel = ProjectFilesViewModel(
+            viewmodel.session, settings=files_settings, parent=self
+        )
         #: Asks the user to confirm a destructive action. Replaced in tests.
         self.confirm: Callable[[str, str], bool] = lambda title, question: ask_yes_no(
             self, title, question
@@ -256,6 +270,8 @@ class ProjectsView(QWidget):
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_tasks_tab(), "Tasks")
         self.tabs.addTab(self._build_gantt_tab(), "Gantt")
+        self.files_panel = ProjectFilesPanel(self.files_viewmodel)
+        self.tabs.addTab(self.files_panel, "Files")
 
         self.project_panel = QWidget()
         project_layout = QVBoxLayout(self.project_panel)
@@ -318,6 +334,8 @@ class ProjectsView(QWidget):
         self.only_mine_check.toggled.connect(self._on_only_mine_toggled)
         self.save_task_button.clicked.connect(self._save_task)
         self.delete_task_button.clicked.connect(self._delete_task)
+        self.open_task_folder_button.clicked.connect(self._open_task_folder)
+        self.tabs.currentChanged.connect(self._on_tab_changed)
         self.add_dependency_button.clicked.connect(self._add_dependency)
         self.remove_dependency_button.clicked.connect(self._remove_dependency)
         self.add_subtask_button.clicked.connect(self._add_subtask)
@@ -418,6 +436,10 @@ class ProjectsView(QWidget):
         progress_row.addWidget(self.progress_spin)
         self.save_task_button = QPushButton("Create task")
         self.delete_task_button = QPushButton("Delete task")
+        self.open_task_folder_button = QPushButton("Open task folder")
+        self.open_task_folder_button.setToolTip(
+            "This task's folder in the project's files on this computer"
+        )
 
         form = QFormLayout()
         form.addRow("Title", self.title_input)
@@ -430,6 +452,7 @@ class ProjectsView(QWidget):
         task_buttons = QHBoxLayout()
         task_buttons.addWidget(self.save_task_button)
         task_buttons.addStretch()
+        task_buttons.addWidget(self.open_task_folder_button)
         task_buttons.addWidget(self.delete_task_button)
 
         # Waits on (dependencies).
@@ -562,6 +585,9 @@ class ProjectsView(QWidget):
         finally:
             self._filling = False
         self._apply_permissions()
+        self.files_viewmodel.set_project(vm.project)
+        if self.tabs.currentWidget() is self.files_panel and not self.files_viewmodel.busy:
+            self.files_viewmodel.refresh()
 
     def _fill_teams(self) -> None:
         """The team picker, with the chosen team selected."""
@@ -857,6 +883,7 @@ class ProjectsView(QWidget):
         self.delete_task_button.setVisible(can_delete and vm.task is not None)
         self.delete_subtask_button.setVisible(can_delete)
         self.saved_task_panel.setVisible(vm.task is not None)
+        self.open_task_folder_button.setVisible(vm.task is not None)
 
     def _set_busy(self, busy: bool) -> None:
         """Disable the controls while a request is in flight."""
@@ -874,6 +901,7 @@ class ProjectsView(QWidget):
         """Grey out every way of changing a completed project's work (the server
         refuses those changes anyway), and say why. Tasks stay viewable."""
         read_only = self.read_only
+        self.files_panel.set_read_only(read_only)
         self.editor_box.setEnabled(not read_only)
         self.new_task_button.setEnabled(not read_only and not self.viewmodel.busy)
         vm = self.viewmodel
@@ -993,6 +1021,28 @@ class ProjectsView(QWidget):
         items = self.tasks_table.selectedItems()
         if items:
             self.viewmodel.select_task(items[0].data(ID_ROLE))
+
+    def _on_tab_changed(self, _index: int) -> None:
+        """Opening the Files tab looks again at the folder and the server."""
+        if self.tabs.currentWidget() is self.files_panel and not self.files_viewmodel.busy:
+            self.files_viewmodel.refresh()
+
+    def _open_task_folder(self) -> None:
+        """Open the open task's folder in the project's files on this computer."""
+        task = self.viewmodel.task
+        if task is None:
+            return
+        folder = self.files_viewmodel.task_folder(task["id"])
+        if folder is not None:
+            self.files_panel.open_path(folder)
+        elif not self.files_viewmodel.has_local_copy:
+            self.error_label.show_message(
+                "This project's files aren't on this computer yet: get them on the Files tab."
+            )
+        else:
+            self.error_label.show_message(
+                "This task's folder isn't on this computer yet: pull on the Files tab."
+            )
 
     def _open_task_from_chart(self, task_id: int) -> None:
         """A Gantt bar was clicked: open that task on the Tasks tab."""

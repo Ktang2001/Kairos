@@ -27,7 +27,6 @@ out-of-date view is refused (``ConflictChanged``) instead of applied.
 """
 
 import json
-import re
 import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -51,11 +50,11 @@ from server.services import (
 )
 from server.services.document_compare.limits import MAX_FILE_BYTES
 from server.services.git_store import Entry
+from shared.file_names import ILLEGAL_CHARACTERS
 from shared.statuses import ConflictStatus, ProjectStatus
 
 KEEP_CURRENT, KEEP_INCOMING, KEEP_BOTH = "current", "incoming", "both"
 
-_ILLEGAL = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
 
 
 class ConflictNotFound(Exception):
@@ -286,7 +285,7 @@ def pages(db: OrmSession, conflict_id: int, user: User, path: str, side: str) ->
 
 def _label(name: str) -> str:
     """A person's name made safe for a file name ("Lena's version")."""
-    clean = " ".join(_ILLEGAL.sub(" ", name).split()).strip(". ")[:40]
+    clean = " ".join(ILLEGAL_CHARACTERS.sub(" ", name).split()).strip(". ")[:40]
     return f"{clean}'s version" if clean else "incoming version"
 
 

@@ -51,6 +51,7 @@ from server.models.project import Project
 from server.models.user import User
 from server.services import git_store, project_service, server_settings_service, task_service
 from server.services.git_store import Entry
+from shared.file_names import safe_folder_name
 from shared.statuses import ConflictStatus, ProjectStatus
 
 #: The folder, inside the server's upload folder, that holds the repositories.
@@ -63,8 +64,6 @@ KEEP_FILE = ".keep"
 #: Who the server's own commits (new and renamed task folders) are by.
 SERVER_NAME = "Kairos"
 SERVER_EMAIL = "kairos@localhost"
-#: A task folder name's limit: well inside Windows' path-length limits.
-MAX_FOLDER_NAME_LENGTH = 80
 FILE_MODE = "100644"
 
 #: What git ignores in every project: the temporary files Office and
@@ -84,14 +83,6 @@ desktop.ini
 .DS_Store
 """
 
-#: Characters Windows refuses in a file name, and control characters.
-_ILLEGAL = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
-#: Names Windows reserves for devices, with or without an extension.
-_RESERVED = frozenset(
-    {"CON", "PRN", "AUX", "NUL"}
-    | {f"COM{n}" for n in range(1, 10)}
-    | {f"LPT{n}" for n in range(1, 10)}
-)
 _FILES_ID = re.compile(r"[0-9a-f]{32}")
 
 
@@ -182,21 +173,9 @@ def ensure_repo(repo: Path) -> str:
 
 
 def sanitize_folder_name(title: str, task_id: int) -> str:
-    """A folder name for a task that works on Windows, macOS and Linux.
-
-    Characters Windows refuses become spaces, runs of spaces become one,
-    leading dots (hidden folders) and trailing dots and spaces (which Windows
-    drops) go, reserved device names get an underscore, and the result is cut
-    to ``MAX_FOLDER_NAME_LENGTH``. A title with nothing usable left becomes
-    "Task <id>".
-    """
-    name = " ".join(_ILLEGAL.sub(" ", title).split())
-    name = name[:MAX_FOLDER_NAME_LENGTH].lstrip(". ").rstrip(". ")
-    if not name:
-        return f"Task {task_id}"
-    if name.split(".")[0].strip().upper() in _RESERVED:
-        name = f"_{name}"
-    return name
+    """A task's folder name (``shared.file_names.safe_folder_name``); a title
+    with nothing usable in it becomes "Task <id>"."""
+    return safe_folder_name(title, f"Task {task_id}")
 
 
 def _folders_json(folders: dict[str, str]) -> bytes:
@@ -327,6 +306,7 @@ def sync_task_folders(repo: Path, tasks: list[tuple[int, str]]) -> str:
 class FilesInfo:
     """What a client needs to know before pulling."""
 
+    files_id: str
     git_available: bool
     head: str | None
     task_folders: dict[str, str]
@@ -344,13 +324,14 @@ def _project_and_repo(
 def info(db: OrmSession, project_id: int, actor: User) -> FilesInfo:
     """Whether project files work on this server, where ``main`` is, and each
     task's folder. With no git installed, says so instead of failing."""
-    _project, repo, tasks = _project_and_repo(db, project_id, actor)
+    project, repo, tasks = _project_and_repo(db, project_id, actor)
+    files_id = project.files_id
     if git_store.find_git() is None:
-        return FilesInfo(git_available=False, head=None, task_folders={})
+        return FilesInfo(files_id=files_id, git_available=False, head=None, task_folders={})
     with locked(repo):
         tip = _sync_locked(repo, tasks)
         folders = _read_folders(repo, git_store.list_files(repo, tip))
-    return FilesInfo(git_available=True, head=tip, task_folders=folders)
+    return FilesInfo(files_id=files_id, git_available=True, head=tip, task_folders=folders)
 
 
 def bundle_for(db: OrmSession, project_id: int, actor: User, have: str | None) -> Path | None:
