@@ -46,6 +46,7 @@ from uuid import uuid4
 
 from sqlalchemy.orm import Session as OrmSession
 
+from server.db.config import resolve_upload_root
 from server.models.file_conflict import FileConflict
 from server.models.project import Project
 from server.models.user import User
@@ -115,7 +116,7 @@ class PushWrongAuthor(PushRejected):
 def repos_root(db: OrmSession) -> Path:
     """The folder holding every project's repository (made if missing)."""
     settings = server_settings_service.get_settings(db)
-    root = Path(settings.upload_root).expanduser().resolve() / REPOS_FOLDER
+    root = resolve_upload_root(settings.upload_root) / REPOS_FOLDER
     root.mkdir(parents=True, exist_ok=True)
     return root
 

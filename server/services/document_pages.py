@@ -70,6 +70,8 @@ def _stop(process: subprocess.Popen) -> None:
             subprocess.run(
                 ["taskkill", "/F", "/T", "/PID", str(process.pid)],
                 capture_output=True,
+                stdin=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 check=False,
                 timeout=30,
             )
@@ -119,10 +121,14 @@ def to_pdf(data: bytes, filename: str, cache: Path) -> Path:
         ]
         process = subprocess.Popen(
             command,
+            # Never the program's own input: an installed program has none.
+            stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=os.name != "nt",
-            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            # Windows: its own process group (so it can be stopped), no console window.
+            creationflags=getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         try:
             _out, err = process.communicate(timeout=TIMEOUT_SECONDS)

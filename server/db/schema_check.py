@@ -30,6 +30,12 @@ def code_head() -> str:
     return head
 
 
+def known_revisions() -> set[str]:
+    """Every migration this code ships with."""
+    script = ScriptDirectory.from_config(Config(str(ALEMBIC_INI)))
+    return {rev.revision for rev in script.walk_revisions()}
+
+
 def database_problem(bind: Engine | Connection) -> str | None:
     """A message saying what to do if the database's schema doesn't match this
     code, else None."""
@@ -42,11 +48,7 @@ def database_problem(bind: Engine | Connection) -> str | None:
     head = code_head()
     if current == head:
         return None
-    known = {
-        rev.revision
-        for rev in ScriptDirectory.from_config(Config(str(ALEMBIC_INI))).walk_revisions()
-    }
-    if current is not None and current not in known:
+    if current is not None and current not in known_revisions():
         return (
             f"The database (version {current}) is newer than this copy of Kairos. "
             "Switch to the branch that upgraded it, or pull the latest code."

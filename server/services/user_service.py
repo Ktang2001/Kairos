@@ -13,6 +13,7 @@ from sqlalchemy.orm import selectinload
 
 from server.models.user import User
 from server.services import auth_service
+from shared.roles import ROLE_ADMIN
 
 
 class UserNotFound(Exception):
@@ -57,3 +58,24 @@ def set_role(db: OrmSession, actor: User, *, user_id: int, role_name: str) -> Us
         .where(User.id == user_id)
         .execution_options(populate_existing=True)
     )
+
+
+class NoAccountWithEmail(Exception):
+    """No account has that email address."""
+
+
+def make_admin_by_email(db: OrmSession, email: str) -> User:
+    """Make the account with ``email`` an admin, for the person at the hosting
+    computer (the server window's "Make admin" box, 2026-11-28).
+
+    Not reachable over the network: it's how the first admin comes to exist
+    on an installed server, which has no ``python -m server.seed`` to run.
+    Making an existing admin an admin again changes nothing.
+    """
+    user = auth_service.get_user_by_email(db, email)
+    if user is None:
+        raise NoAccountWithEmail(email)
+    roles = {role.name: role for role in auth_service.ensure_roles(db)}
+    user.role_id = roles[ROLE_ADMIN].id
+    db.commit()
+    return auth_service.get_user_by_email(db, email)
