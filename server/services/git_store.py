@@ -54,6 +54,20 @@ REGULAR_FILE_MODES = frozenset({"100644", "100755"})
 REMOVE = None
 
 
+#: Keeps a console window from flashing up for each command on Windows.
+_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def _stdin(data: bytes | None) -> dict:
+    """What a command reads: ``data``, or nothing at all.
+
+    Never the program's own standard input: an installed program started from
+    the Start menu has none, and on Windows a command handed that missing
+    input fails ("The handle is invalid").
+    """
+    return {"input": data} if data is not None else {"stdin": subprocess.DEVNULL}
+
+
 class GitUnavailable(Exception):
     """The git program is missing from the hosting computer, or too old."""
 
@@ -85,7 +99,13 @@ def _version_of(git: str) -> tuple[int, int] | None:
     """``(major, minor)`` of the git at ``git``, or None if it can't be run."""
     try:
         out = subprocess.run(
-            [git, "--version"], capture_output=True, timeout=30, check=True, env=_env()
+            [git, "--version"],
+            capture_output=True,
+            stdin=subprocess.DEVNULL,
+            timeout=30,
+            check=True,
+            env=_env(),
+            creationflags=_NO_WINDOW,
         ).stdout.decode("utf-8", "replace")
     except (OSError, subprocess.SubprocessError):
         return None
@@ -162,7 +182,8 @@ def run(
             with open(stdout_to, "wb") as out:
                 result = subprocess.run(
                     command,
-                    input=input,
+                    **_stdin(input),
+                    creationflags=_NO_WINDOW,
                     stdout=out,
                     stderr=subprocess.PIPE,
                     env=_env(env),
@@ -173,7 +194,8 @@ def run(
         else:
             result = subprocess.run(
                 command,
-                input=input,
+                **_stdin(input),
+                creationflags=_NO_WINDOW,
                 capture_output=True,
                 env=_env(env),
                 timeout=TIMEOUT_SECONDS,

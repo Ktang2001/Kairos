@@ -4,7 +4,13 @@ Kairos is a centralized team project-management and **collaboration** desktop ap
 
 Most small teams and student groups manage projects across a fragmented, chaotic patchwork of tools—chat apps for discussions, shared drives for files, spreadsheets for deadlines, and separate boards for tasks. This leads to missed deadlines, duplicated effort, and lost resources.
 
-## Requirements
+## Download
+
+Installers for Windows and Linux are on the [Releases page](https://github.com/Ktang2001/Kairos/releases):
+**Kairos** for everyone, and **Kairos Server** for the one person who hosts. Each release's
+notes say which file to pick and how to set up. Making a release: [docs/RELEASING.md](docs/RELEASING.md).
+
+## Requirements (running from the source code)
 
 - Python 3.11 or newer, then `pip install -e ".[dev]"` (the server's document-comparison
   libraries are included).

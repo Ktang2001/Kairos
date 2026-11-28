@@ -94,6 +94,7 @@ def _version_ok(git: str) -> bool:
         out = subprocess.run(
             [git, "--version"],
             capture_output=True,
+            stdin=subprocess.DEVNULL,
             timeout=30,
             check=True,
             env=_env(),
@@ -107,6 +108,16 @@ def _version_ok(git: str) -> bool:
 
 #: Keeps a console window from flashing up for each command on Windows.
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+
+def _stdin(data: bytes | None) -> dict:
+    """What a command reads: ``data``, or nothing at all.
+
+    Never the program's own standard input: an installed program started from
+    the Start menu has none, and on Windows a command handed that missing
+    input fails ("The handle is invalid").
+    """
+    return {"input": data} if data is not None else {"stdin": subprocess.DEVNULL}
 
 
 def _env() -> dict[str, str]:
@@ -190,7 +201,7 @@ class LocalProjectRepo:
                         command,
                         stdout=out,
                         stderr=subprocess.PIPE,
-                        input=input,
+                        **_stdin(input),
                         env=_env(),
                         timeout=TIMEOUT_SECONDS,
                         creationflags=_NO_WINDOW,
@@ -201,7 +212,7 @@ class LocalProjectRepo:
                 result = subprocess.run(
                     command,
                     capture_output=True,
-                    input=input,
+                    **_stdin(input),
                     env=_env(),
                     timeout=TIMEOUT_SECONDS,
                     creationflags=_NO_WINDOW,

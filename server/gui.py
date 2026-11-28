@@ -4,8 +4,14 @@
 runs the API (server/main.py) over HTTPS in a background thread, on the first
 free port from 8000, and shows the address teammates connect to plus the
 certificate fingerprint. It also announces the server on the local network
-(discovery), lets the host rename it and choose the upload folder, and logs
-incoming test messages.
+(discovery), lets the host rename it and choose the upload folder, make an
+account an admin ("Administrators" box -- how the first admin comes to exist
+on an installed server), and logs incoming test messages.
+
+The installed "Kairos Server" program (release/) also creates or upgrades
+its database by itself before the window opens (server/db/upgrade.py); from
+the source code an old database is refused with the command to upgrade it.
+``--start`` starts serving as soon as the window opens.
 
 MERGE-CRITICAL: keep the plain-text log, the start-up check (``_check_startup``),
 the port probe without SO_REUSEADDR, and ``proxy_headers=False``.
@@ -29,18 +35,23 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMainWindow,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QVBoxLayout,
     QWidget,
 )
 
+from server.db.config import LOG_PATH, TLS_DIR
 from server.db.schema_check import database_problem
 from server.db.session import SessionLocal
+from server.db.upgrade import DatabaseTooNew, upgrade_database
 from server.discovery_announcer import DiscoveryAnnouncer
 from server.main import app
-from server.services import message_service, server_settings_service
+from server.services import message_service, server_settings_service, user_service
 from server.tls import ensure_server_cert, fingerprint_sha256
+from shared.app_dirs import is_installed
+from shared.version import VERSION
 
 #: Listen on every network interface, so teammates' computers can connect.
 HOST = "0.0.0.0"
@@ -53,7 +64,6 @@ STARTUP_POLL_MS = 100
 # Shared with the client - see client/main.py - rather than duplicating the asset.
 ICON_PATH = Path(__file__).resolve().parent.parent / "client" / "resources" / "kairos.svg"
 DESKTOP_FILE_ID = "kairos-server"
-TLS_DIR = Path(__file__).resolve().parent / "db" / "tls"
 CERT_PATH = TLS_DIR / "cert.pem"
 KEY_PATH = TLS_DIR / "key.pem"
 
@@ -86,7 +96,7 @@ class ServerWindow(QMainWindow):
 
     def __init__(self) -> None:
         super().__init__()
-        self.setWindowTitle("Kairos Server")
+        self.setWindowTitle(f"Kairos Server {VERSION}")
 
         self._uvicorn_server: uvicorn.Server | None = None
         self._server_thread: threading.Thread | None = None
@@ -110,12 +120,14 @@ class ServerWindow(QMainWindow):
         self.log = QPlainTextEdit(readOnly=True)
 
         settings_box = self._build_settings_box()
+        admin_box = self._build_admin_box()
 
         layout = QVBoxLayout()
         layout.addWidget(self.status_label)
         layout.addWidget(self.toggle_button)
         layout.addWidget(self.fingerprint_label)
         layout.addWidget(settings_box)
+        layout.addWidget(admin_box)
         layout.addWidget(self.log)
 
         container = QWidget()
@@ -165,6 +177,54 @@ class ServerWindow(QMainWindow):
         layout.addWidget(self.settings_status_label)
         box.setLayout(layout)
         return box
+
+    def _build_admin_box(self) -> QGroupBox:
+        """Make an existing account an admin. Only here, on the hosting computer:
+        how the first admin comes to exist (admins then use the app's Users page)."""
+        box = QGroupBox("Administrators")
+        explanation = QLabel(
+            "Sign up in the Kairos app first, then enter that account's email here to make "
+            "it an administrator. Admins manage users, server settings and every team."
+        )
+        explanation.setWordWrap(True)
+        self.admin_email_input = QLineEdit()
+        self.admin_email_input.setPlaceholderText("Email of an existing account")
+        self.make_admin_button = QPushButton("Make admin")
+        self.make_admin_button.clicked.connect(self._on_make_admin_clicked)
+        self.admin_email_input.returnPressed.connect(self._on_make_admin_clicked)
+        self.admin_status_label = QLabel("")
+        self.admin_status_label.setWordWrap(True)
+        row = QHBoxLayout()
+        row.addWidget(self.admin_email_input, stretch=1)
+        row.addWidget(self.make_admin_button)
+        layout = QVBoxLayout()
+        layout.addWidget(explanation)
+        layout.addLayout(row)
+        layout.addWidget(self.admin_status_label)
+        box.setLayout(layout)
+        return box
+
+    def _on_make_admin_clicked(self) -> None:
+        """Make the account with the typed email an admin."""
+        email = self.admin_email_input.text().strip()
+        if not email:
+            self.admin_status_label.setText("Enter the email of an account to make admin.")
+            return
+        db = SessionLocal()
+        try:
+            user = user_service.make_admin_by_email(db, email)
+        except user_service.NoAccountWithEmail:
+            self.admin_status_label.setText(
+                f"No account has the email {email}. Sign up in the Kairos app first."
+            )
+            return
+        finally:
+            db.close()
+        self.admin_email_input.clear()
+        self.admin_status_label.setText(
+            f"{user.name} ({user.email}) is now an admin. They see it the next time the app "
+            "refreshes (or after signing in again)."
+        )
 
     def _load_settings(self) -> None:
         """Fill the settings box from the database."""
@@ -293,9 +353,10 @@ class ServerWindow(QMainWindow):
             self._uvicorn_server = None
             self._server_thread = None
             self._port = None
+            details = f"the log file, {LOG_PATH}" if is_installed() else "the terminal"
             self.status_label.setText(
                 f"Could not start the server on port {port}. Another program may be "
-                "using it - close it and try again. (Details are in the terminal.)"
+                f"using it - close it and try again. (Details are in {details}.)"
             )
             self.toggle_button.setText("Start Server")
             self.toggle_button.setEnabled(True)
@@ -343,6 +404,15 @@ class ServerWindow(QMainWindow):
         super().closeEvent(event)
 
 
+def prepare_database() -> str | None:
+    """For the installed program: create or upgrade the database before the
+    window opens. Returns a message to show, if any. From the source code this
+    does nothing (``_start_server`` refuses an old database instead)."""
+    if not is_installed():
+        return None
+    return upgrade_database()
+
+
 def main() -> None:
     """Open the server window (``python -m server.gui``)."""
     app_qt = QApplication(sys.argv)
@@ -351,7 +421,30 @@ def main() -> None:
     # the icon via the window's app_id matching an installed .desktop file's
     # Icon= entry instead (see scripts/install_linux_desktop_entries.py).
     app_qt.setDesktopFileName(DESKTOP_FILE_ID)
+    try:
+        note = prepare_database()
+    except DatabaseTooNew as exc:
+        QMessageBox.critical(
+            None,
+            "Kairos Server",
+            f"This server's data was last used by a newer version of Kairos Server "
+            f"(database version {exc}). Install that version (or newer) to use it.",
+        )
+        sys.exit(1)
+    except Exception as exc:
+        QMessageBox.critical(
+            None,
+            "Kairos Server",
+            f"Kairos Server couldn't prepare its database: {exc}\n\nDetails are in {LOG_PATH}.",
+        )
+        raise
     window = ServerWindow()
+    if note:
+        window.log.appendPlainText(note)
+    # "--start": start serving straight away (e.g. when Kairos Server is set to
+    # open when the computer starts), as if Start Server had been clicked.
+    if "--start" in sys.argv[1:]:
+        QTimer.singleShot(0, window._start_server)
     window.show()
     sys.exit(app_qt.exec())
 

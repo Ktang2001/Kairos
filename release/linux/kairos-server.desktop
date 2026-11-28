@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Kairos Server
+Comment=Host Kairos for your team on this computer
+Exec=kairos-server
+Icon=kairos-server
+Categories=Office;Network;
+Terminal=false

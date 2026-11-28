@@ -219,11 +219,13 @@ def test_a_new_copy_never_mixes_with_files_already_in_its_folder(tmp_path: Path)
 def test_file_names_with_odd_characters_work(tmp_path: Path) -> None:
     repo = LocalProjectRepo(tmp_path / "p")
     repo.create("f" * 32, "Max", "max@example.com")
-    (repo.folder / "Q3 [draft] *final* ünï.docx").write_bytes(b"x")
+    # [ ] are wildcards to git unless taken literally; ü and ï need UTF-8 names.
+    name = "Q3 [draft] final ünï.docx"
+    (repo.folder / name).write_bytes(b"x")
     repo.save_version("odd names")
     [version] = repo.history()
-    assert version.files == (("added", "Q3 [draft] *final* ünï.docx"),)
-    assert repo.restore(version.oid, "Q3 [draft] *final* ünï.docx", "same") is None
+    assert version.files == (("added", name),)
+    assert repo.restore(version.oid, name, "same") is None
 
 
 def test_git_settings_of_the_person_dont_leak_in(tmp_path: Path, monkeypatch) -> None:

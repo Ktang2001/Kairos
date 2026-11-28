@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from server import crypto
+from server.db.config import resolve_upload_root
 from server.models.attachment import Attachment
 from server.models.chat_message import ChatMessage
 from server.models.server_settings import ServerSettings
@@ -43,7 +44,7 @@ def _safe_suffix(original_filename: str) -> str:
 
 
 def _resolve_upload_root(upload_root: str) -> Path:
-    root = Path(upload_root).expanduser().resolve()
+    root = resolve_upload_root(upload_root)
     root.mkdir(parents=True, exist_ok=True)
     return root
 
