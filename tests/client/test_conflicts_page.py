@@ -385,3 +385,30 @@ def test_page_pictures_show_both_versions_with_changes_outlined(
     qtbot.waitUntil(lambda: bool(page.page_compare.pages), timeout=120_000)
     number, status, outlined = page.page_compare.pages[0]
     assert (number, status) == (1, "changed") and outlined >= 1
+
+
+def test_a_conflict_clicked_while_the_list_reloads_still_opens(qtbot: QtBot) -> None:
+    """Found in review: the click used to be dropped while a refresh was running."""
+    import time
+    from types import SimpleNamespace
+
+    from client.viewmodels.conflicts_viewmodel import ConflictsViewModel
+    from client.viewmodels.session import Session
+
+    listed = {"id": 7, "can_resolve": True, "submitted_by": {"name": "Max"}}
+
+    def slow_list() -> list[dict]:
+        time.sleep(0.3)
+        return [listed]
+
+    client = SimpleNamespace(
+        base_url="http://127.0.0.1:9",
+        list_conflicts=slow_list,
+        get_conflict=lambda conflict_id: {**listed, "files": []},
+    )
+    vm = ConflictsViewModel(Session(client=client, user={"id": 1}))
+    vm.refresh()
+    assert vm.busy
+    vm.select(7)
+    qtbot.waitUntil(lambda: vm.detail is not None and not vm.busy, timeout=WAIT_MS)
+    assert vm.detail["id"] == 7

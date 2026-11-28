@@ -268,3 +268,31 @@ def test_without_git_on_this_computer_the_tab_says_how_to_get_it(
     view = _open(qtbot, crew.member, tmp_path)
     assert "git-scm.com" in view.files_panel.message_label.text()
     assert view.files_panel.ready_panel.isHidden()
+
+
+def test_a_failed_first_download_is_finished_by_pulling_into_the_same_folder(
+    qtbot: QtBot, crew: Crew, project: dict, tmp_path: Path, monkeypatch  # noqa: F811
+) -> None:
+    """Found in review: a failed "Get project files" used to leave its folder
+    behind, forgotten, and the next try made "Website (2)"."""
+    from client.api_client import ApiClient, ApiError
+
+    real = ApiClient.download_project_bundle
+    failures = iter([True])
+
+    def flaky(self, *args, **kwargs):
+        if next(failures, False):
+            raise ApiError("The server took too long to answer.")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(ApiClient, "download_project_bundle", flaky)
+    view = _open(qtbot, crew.member, tmp_path)
+    view.files_panel.set_up_button.click()
+    _settle_files(qtbot, view)
+    assert "took too long" in view.files_panel.error_label.text()
+    assert view.files_viewmodel.state.folder == tmp_path / "Website"
+
+    view.files_panel.pull_button.click()
+    _settle_files(qtbot, view)
+    assert (tmp_path / "Website" / "Budget" / ".keep").exists()
+    assert not (tmp_path / "Website (2)").exists()

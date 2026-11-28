@@ -396,12 +396,14 @@ def _set_up(client: ApiClient, ctx: _Context) -> str:
     folder = _free_folder(ctx.root, project_folder_name(project["name"], project["id"]))
     repo = LocalProjectRepo(folder)
     repo.create(info["files_id"], ctx.me.get("name") or "Kairos user", ctx.me.get("email") or "")
+    # Remembered from here on (``_loaded`` saves it), so if the download below
+    # fails, Pull fills this folder later instead of a second one being made.
+    ctx.folder = folder
     with tempfile.TemporaryDirectory(prefix="kairos-pull-") as scratch:
         bundle = Path(scratch) / "project.bundle"
         if client.download_project_bundle(project["id"], None, bundle):
             repo.take_bundle(bundle)
     repo.merge_origin()
-    ctx.folder = folder  # _loaded saves it for this project once it sees it set up
     return f"The project's files are in {folder}."
 
 

@@ -150,8 +150,18 @@ class ConflictsViewModel(QObject):
         self.comparisons = {}
         self.notice_changed.emit("")
         self.changed.emit()
-        if conflict_id is not None:
-            self._run(lambda client: (None, client.get_conflict(conflict_id)), self._loaded)
+        self._load_selected()
+
+    def _load_selected(self) -> None:
+        """Fetch the chosen conflict if it isn't loaded yet. While another job is
+        running this does nothing; ``_loaded`` calls it again afterwards, so a
+        click during a refresh isn't lost."""
+        conflict_id = self._selected_id
+        if conflict_id is None or self._busy:
+            return
+        if self.detail is not None and self.detail["id"] == conflict_id:
+            return
+        self._run(lambda client: (None, client.get_conflict(conflict_id)), self._loaded)
 
     def choose(self, path: str, keep: str) -> None:
         """Decide what to keep for one file (applied only with ``apply``)."""
@@ -228,6 +238,7 @@ class ConflictsViewModel(QObject):
         elif self._selected_id is None:
             self.detail = None
         self.changed.emit()
+        self._load_selected()
 
     def _keep_still_valid(self, detail: dict) -> None:
         """Keep choices and comparisons only for files whose versions haven't
