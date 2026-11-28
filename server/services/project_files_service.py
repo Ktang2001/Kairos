@@ -141,7 +141,7 @@ _locks_guard = threading.Lock()
 
 
 @contextmanager
-def _locked(repo: Path) -> Iterator[None]:
+def locked(repo: Path) -> Iterator[None]:
     """One change at a time to each repository (pushes, folder updates,
     resolutions), so two can never interleave. ``update_main`` also refuses
     to move ``main`` if it moved underneath, as a second line of defence."""
@@ -316,7 +316,7 @@ def _sync_locked(repo: Path, tasks: list[tuple[int, str]]) -> str:
 def sync_task_folders(repo: Path, tasks: list[tuple[int, str]]) -> str:
     """Bring the task folders in line with ``tasks`` (commits only if something
     changed) and return the commit ``main`` is at."""
-    with _locked(repo):
+    with locked(repo):
         return _sync_locked(repo, tasks)
 
 
@@ -347,7 +347,7 @@ def info(db: OrmSession, project_id: int, actor: User) -> FilesInfo:
     _project, repo, tasks = _project_and_repo(db, project_id, actor)
     if git_store.find_git() is None:
         return FilesInfo(git_available=False, head=None, task_folders={})
-    with _locked(repo):
+    with locked(repo):
         tip = _sync_locked(repo, tasks)
         folders = _read_folders(repo, git_store.list_files(repo, tip))
     return FilesInfo(git_available=True, head=tip, task_folders=folders)
@@ -361,7 +361,7 @@ def bundle_for(db: OrmSession, project_id: int, actor: User, have: str | None) -
     folder = Path(tempfile.mkdtemp(prefix="kairos-pull-"))
     bundle = folder / "project.bundle"
     try:
-        with _locked(repo):
+        with locked(repo):
             _sync_locked(repo, tasks)
             made = git_store.bundle_since(repo, have, bundle)
     except BaseException:
@@ -425,7 +425,7 @@ def _receive(
     repo: Path, bundle: Path, tasks: list[tuple[int, str]], pusher_name: str, pusher_email: str
 ) -> _Received:
     """The git side of a push (no database). Takes the repository's lock."""
-    with _locked(repo):
+    with locked(repo):
         tip = _sync_locked(repo, tasks)
         ref = f"refs/kairos/incoming/{uuid4().hex}"
         try:

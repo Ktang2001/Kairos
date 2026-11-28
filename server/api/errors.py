@@ -14,6 +14,8 @@ Usage in a route:
 from fastapi import HTTPException, status
 
 from server.services import (
+    conflict_service,
+    document_pages,
     git_store,
     project_files_service,
     project_service,
@@ -136,6 +138,38 @@ ERRORS: dict[type[Exception], tuple[int, str]] = {
             "Some of your new versions are signed with a different email address than your "
             "Kairos account, so they can't be pushed from it"
         ),
+    ),
+    # File conflicts
+    conflict_service.ConflictNotFound: (status.HTTP_404_NOT_FOUND, "Conflict not found"),
+    conflict_service.ConflictClosed: (
+        status.HTTP_409_CONFLICT,
+        "This conflict has already been dealt with",
+    ),
+    conflict_service.ConflictChanged: (
+        status.HTTP_409_CONFLICT,
+        (
+            "The files changed since you opened this conflict (someone pushed) - "
+            "look at it again and choose again"
+        ),
+    ),
+    conflict_service.ChoiceMissing: (
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        "Choose what to keep for every file in the conflict",
+    ),
+    conflict_service.FileNotInConflict: (
+        status.HTTP_404_NOT_FOUND,
+        "That file isn't part of this conflict",
+    ),
+    document_pages.LibreOfficeUnavailable: (
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        (
+            "Page pictures need LibreOffice on the computer hosting Kairos "
+            "(libreoffice.org). The side-by-side view works without it"
+        ),
+    ),
+    document_pages.ConversionFailed: (
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        "LibreOffice couldn't turn this file into pages - open it to compare instead",
     ),
     # Users (admin)
     user_service.UserNotFound: (status.HTTP_404_NOT_FOUND, "User not found"),
