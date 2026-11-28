@@ -66,3 +66,16 @@ def percent_for_status(status: TaskStatus, current: int) -> int:
     if 0 < current < 100:
         return current
     return IN_PROGRESS_PERCENT
+
+
+class ConflictStatus(StrEnum):
+    """Where a parked push (a file conflict waiting for a lead) is.
+
+    ``open``: waiting. ``resolved``: a lead chose, and the result is on the
+    server. ``replaced``: the same person pushed again before anyone chose,
+    so that newer push is the one waiting now.
+    """
+
+    OPEN = "open"
+    RESOLVED = "resolved"
+    REPLACED = "replaced"

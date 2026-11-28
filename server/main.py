@@ -34,6 +34,7 @@ from server.api.dashboard import router as dashboard_router
 from server.api.health import router as health_router
 from server.api.messages import router as messages_router
 from server.api.people import router as people_router
+from server.api.project_files import router as project_files_router
 from server.api.projects import router as projects_router
 from server.api.protection import (
     BodySizeLimitMiddleware,
@@ -109,6 +110,7 @@ def create_app() -> FastAPI:
     app.include_router(teams_router)
     app.include_router(projects_router)
     app.include_router(tasks_router)
+    app.include_router(project_files_router)
     app.include_router(dashboard_router)
     app.include_router(users_router)
     app.include_router(people_router)

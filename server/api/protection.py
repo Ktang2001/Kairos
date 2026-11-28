@@ -12,9 +12,10 @@
 
 All three are switched on in ``server/main.py`` (``create_app``).
 
-The attachment upload route is the one exception to the size limit
-(``UNLIMITED_PATHS``): it enforces its own, admin-configurable limit (server
-settings, 200 MB by default) while streaming the file to disk.
+The attachment upload route and the project file push route are the two
+exceptions to the size limit (``UNLIMITED_PATHS``): each enforces the server's
+own, admin-configurable upload limit (server settings, 200 MB by default)
+while streaming the upload to disk.
 
 MERGE-CRITICAL: keep the limit for every other route; never raise or remove it
 globally. Guarded by: tests/server/test_security.py.
@@ -31,9 +32,10 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 #: 2000-character message), far below anything that strains memory.
 MAX_BODY_BYTES = 1024 * 1024
 
-#: Routes that check their own size: POST /conversations/{id}/attachments
-#: (server/api/attachments.py) enforces the server's configurable upload limit.
-UNLIMITED_PATHS = re.compile(r"/conversations/\d+/attachments")
+#: Routes that check their own size against the server's configurable upload
+#: limit: POST /conversations/{id}/attachments (server/api/attachments.py) and
+#: POST /projects/{id}/files/push (server/api/project_files.py).
+UNLIMITED_PATHS = re.compile(r"/conversations/\d+/attachments|/projects/\d+/files/push")
 
 DOCS_PATHS = frozenset({"/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"})
 

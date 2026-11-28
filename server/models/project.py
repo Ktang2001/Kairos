@@ -1,8 +1,9 @@
 """The ``projects`` table: a body of work owned by one team (context.md goals 4-7)."""
 
 from datetime import datetime
+from uuid import uuid4
 
-from sqlalchemy import ForeignKey
+from sqlalchemy import ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from sqlalchemy.sql import func
 
@@ -31,6 +32,11 @@ class Project(Base):
     #: different project lead (``project_service``). Cleared when they leave
     #: the team (``team_service._unassign_team_work``).
     lead_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"), index=True)
+    #: Names the project's file repository on the server
+    #: (``project_files_service.repo_path``). Random rather than the id, so a
+    #: project created after another was deleted -- SQLite can hand out the
+    #: same id again -- never picks up the old project's files.
+    files_id: Mapped[str] = mapped_column(String(32), unique=True, default=lambda: uuid4().hex)
 
     team: Mapped["Team"] = relationship()  # noqa: F821
     lead: Mapped["User | None"] = relationship()  # noqa: F821
@@ -40,4 +46,8 @@ class Project(Base):
     #: keys here, so without this the tasks would be left pointing at nothing.
     tasks: Mapped[list["Task"]] = relationship(  # noqa: F821
         back_populates="project", cascade="all, delete-orphan", order_by="Task.id"
+    )
+    #: Parked pushes. Go with the project; its repository stays on disk.
+    file_conflicts: Mapped[list["FileConflict"]] = relationship(  # noqa: F821
+        back_populates="project", cascade="all, delete-orphan"
     )

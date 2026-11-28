@@ -13,7 +13,14 @@ Usage in a route:
 
 from fastapi import HTTPException, status
 
-from server.services import project_service, task_service, team_service, user_service
+from server.services import (
+    git_store,
+    project_files_service,
+    project_service,
+    task_service,
+    team_service,
+    user_service,
+)
 
 ERRORS: dict[type[Exception], tuple[int, str]] = {
     # Teams
@@ -92,6 +99,43 @@ ERRORS: dict[type[Exception], tuple[int, str]] = {
     task_service.ProgressDisagreesWithStatus: (
         status.HTTP_422_UNPROCESSABLE_CONTENT,
         "The status and completion percentage disagree (0% = To do, 100% = Done)",
+    ),
+    # Project files
+    git_store.GitUnavailable: (
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        (
+            "Project files need Git (version 2.38 or newer) on the computer hosting Kairos. "
+            "Install it from git-scm.com, then restart the server"
+        ),
+    ),
+    git_store.RefMoved: (
+        status.HTTP_409_CONFLICT,
+        "Someone else pushed at the same moment - nothing was changed, push again",
+    ),
+    project_files_service.PushNotABundle: (
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        "That isn't a copy of this project's files - pull the project again into a new folder",
+    ),
+    project_files_service.PushHasLinks: (
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        (
+            "Your changes add a shortcut (link) or a repository inside the project folder. "
+            "Remove it, save a new version, and push again"
+        ),
+    ),
+    project_files_service.PushChangesKairosFolder: (
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        (
+            "Your changes touch the hidden .kairos folder, which Kairos looks after. "
+            "Restore it from an earlier version and push again"
+        ),
+    ),
+    project_files_service.PushWrongAuthor: (
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        (
+            "Some of your new versions are signed with a different email address than your "
+            "Kairos account, so they can't be pushed from it"
+        ),
     ),
     # Users (admin)
     user_service.UserNotFound: (status.HTTP_404_NOT_FOUND, "User not found"),
