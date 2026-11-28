@@ -13,7 +13,16 @@ Usage in a route:
 
 from fastapi import HTTPException, status
 
-from server.services import project_service, task_service, team_service, user_service
+from server.services import (
+    conflict_service,
+    document_pages,
+    git_store,
+    project_files_service,
+    project_service,
+    task_service,
+    team_service,
+    user_service,
+)
 
 ERRORS: dict[type[Exception], tuple[int, str]] = {
     # Teams
@@ -46,6 +55,14 @@ ERRORS: dict[type[Exception], tuple[int, str]] = {
     ),
     # Projects
     project_service.ProjectNotFound: (status.HTTP_404_NOT_FOUND, "Project not found"),
+    project_service.NotProjectLead: (
+        status.HTTP_403_FORBIDDEN,
+        "Only the project's lead, the team's lead or an admin can do this",
+    ),
+    project_service.ProjectLeadNotOnTeam: (
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        "The project lead must be a member of this team",
+    ),
     # Tasks, subtasks and dependencies
     task_service.TaskNotFound: (status.HTTP_404_NOT_FOUND, "Task not found"),
     task_service.SubtaskNotFound: (status.HTTP_404_NOT_FOUND, "Subtask not found"),
@@ -80,6 +97,79 @@ ERRORS: dict[type[Exception], tuple[int, str]] = {
     task_service.DependencyNotFound: (
         status.HTTP_404_NOT_FOUND,
         "This task does not depend on that task",
+    ),
+    task_service.ProgressDisagreesWithStatus: (
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        "The status and completion percentage disagree (0% = To do, 100% = Done)",
+    ),
+    # Project files
+    git_store.GitUnavailable: (
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        (
+            "Project files need Git (version 2.38 or newer) on the computer hosting Kairos. "
+            "Install it from git-scm.com, then restart the server"
+        ),
+    ),
+    git_store.RefMoved: (
+        status.HTTP_409_CONFLICT,
+        "Someone else pushed at the same moment - nothing was changed, push again",
+    ),
+    project_files_service.PushNotABundle: (
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        "That isn't a copy of this project's files - pull the project again into a new folder",
+    ),
+    project_files_service.PushHasLinks: (
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        (
+            "Your changes add a shortcut (link) or a repository inside the project folder. "
+            "Remove it, save a new version, and push again"
+        ),
+    ),
+    project_files_service.PushChangesKairosFolder: (
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        (
+            "Your changes touch the hidden .kairos folder, which Kairos looks after. "
+            "Restore it from an earlier version and push again"
+        ),
+    ),
+    project_files_service.PushWrongAuthor: (
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        (
+            "Some of your new versions are signed with a different email address than your "
+            "Kairos account, so they can't be pushed from it"
+        ),
+    ),
+    # File conflicts
+    conflict_service.ConflictNotFound: (status.HTTP_404_NOT_FOUND, "Conflict not found"),
+    conflict_service.ConflictClosed: (
+        status.HTTP_409_CONFLICT,
+        "This conflict has already been dealt with",
+    ),
+    conflict_service.ConflictChanged: (
+        status.HTTP_409_CONFLICT,
+        (
+            "The files changed since you opened this conflict (someone pushed) - "
+            "look at it again and choose again"
+        ),
+    ),
+    conflict_service.ChoiceMissing: (
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        "Choose what to keep for every file in the conflict",
+    ),
+    conflict_service.FileNotInConflict: (
+        status.HTTP_404_NOT_FOUND,
+        "That file isn't part of this conflict",
+    ),
+    document_pages.LibreOfficeUnavailable: (
+        status.HTTP_503_SERVICE_UNAVAILABLE,
+        (
+            "Page pictures need LibreOffice on the computer hosting Kairos "
+            "(libreoffice.org). The side-by-side view works without it"
+        ),
+    ),
+    document_pages.ConversionFailed: (
+        status.HTTP_422_UNPROCESSABLE_CONTENT,
+        "LibreOffice couldn't turn this file into pages - open it to compare instead",
     ),
     # Users (admin)
     user_service.UserNotFound: (status.HTTP_404_NOT_FOUND, "User not found"),

@@ -198,6 +198,13 @@ class ProjectsViewModel(QObject):
         status = "completed" if completed else "active"
         self._run(lambda client: client.update_project(project_id, status=status))
 
+    def set_project_lead(self, user_id: int | None) -> None:
+        """Make ``user_id`` (a team member) the chosen project's lead, or None for no lead."""
+        if self.project is None:
+            return
+        project_id = self.project["id"]
+        self._run(lambda client: client.update_project(project_id, lead_id=user_id))
+
     def delete_project(self) -> None:
         """Delete the chosen project and all its tasks."""
         if self.project is None:

@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from server.schemas.task import MAX_TASK_DESCRIPTION_LENGTH, MAX_TITLE_LENGTH
 from server.services.dashboard_service import local_today
 from server.services.task_service import utcnow
+from shared.statuses import IN_PROGRESS_PERCENT
 from tests.server.conftest import Account
 
 
@@ -689,3 +690,104 @@ def test_subtasks_have_versions_too(
     assert client.patch(url, json={"status": "done"}, headers=member.headers).status_code == 200
     [current] = client.get(f"/tasks/{task['id']}", headers=member.headers).json()["subtasks"]
     assert (current["title"], current["status"], current["version"]) == ("Lena", "done", 3)
+
+
+# ------------------------------------------- completion slider (2026-11-28)
+
+
+def test_a_new_task_starts_at_zero(task: dict) -> None:
+    assert (task["status"], task["percent_complete"]) == ("todo", 0)
+
+
+@pytest.mark.parametrize(
+    ("percent", "status"),
+    [(0, "todo"), (1, "in_progress"), (64, "in_progress"), (99, "in_progress"), (100, "done")],
+)
+def test_the_slider_sets_the_status(
+    client: TestClient, member: Account, task: dict, percent: int, status: str
+) -> None:
+    body = _patch(client, member.headers, task["id"], percent_complete=percent)
+    assert (body["percent_complete"], body["status"]) == (percent, status)
+    assert (body["completed_at"] is not None) == (status == "done")
+
+
+def test_the_status_moves_the_slider(client: TestClient, member: Account, task: dict) -> None:
+    body = _patch(client, member.headers, task["id"], status="in_progress")
+    assert body["percent_complete"] == IN_PROGRESS_PERCENT
+    body = _patch(client, member.headers, task["id"], percent_complete=80)
+    # Re-saving "in progress" keeps where the slider was.
+    body = _patch(client, member.headers, task["id"], status="in_progress")
+    assert body["percent_complete"] == 80
+    body = _patch(client, member.headers, task["id"], status="done")
+    assert body["percent_complete"] == 100
+    # Reopening a finished task starts it half way, not at 100 %.
+    body = _patch(client, member.headers, task["id"], status="in_progress")
+    assert body["percent_complete"] == IN_PROGRESS_PERCENT
+    body = _patch(client, member.headers, task["id"], status="todo")
+    assert body["percent_complete"] == 0
+
+
+def test_a_task_can_be_created_part_done(
+    client: TestClient, member: Account, project: dict
+) -> None:
+    body = client.post(
+        f"/projects/{project['id']}/tasks",
+        json={"title": "Half", "percent_complete": 40},
+        headers=member.headers,
+    ).json()
+    assert (body["status"], body["percent_complete"]) == ("in_progress", 40)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"status": "done", "percent_complete": 40},
+        {"status": "todo", "percent_complete": 100},
+        {"status": "in_progress", "percent_complete": 0},
+    ],
+)
+def test_a_status_and_slider_that_disagree_are_refused(
+    client: TestClient, member: Account, project: dict, task: dict, fields: dict
+) -> None:
+    response = client.patch(f"/tasks/{task['id']}", json=fields, headers=member.headers)
+    assert response.status_code == 422
+    assert "disagree" in response.json()["detail"]
+    response = client.post(
+        f"/projects/{project['id']}/tasks", json={"title": "x", **fields}, headers=member.headers
+    )
+    assert response.status_code == 422
+
+
+def test_a_status_and_slider_that_agree_are_fine(
+    client: TestClient, member: Account, task: dict
+) -> None:
+    body = _patch(client, member.headers, task["id"], status="in_progress", percent_complete=30)
+    assert (body["status"], body["percent_complete"]) == ("in_progress", 30)
+
+
+@pytest.mark.parametrize("percent", [-1, 101, 50.5, "half", None])
+def test_a_nonsense_slider_value_is_rejected(
+    client: TestClient, member: Account, task: dict, percent: object
+) -> None:
+    response = client.patch(
+        f"/tasks/{task['id']}", json={"percent_complete": percent}, headers=member.headers
+    )
+    assert response.status_code == 422
+
+
+def test_the_slider_shows_in_task_listings(
+    client: TestClient, member: Account, project: dict, task: dict
+) -> None:
+    _patch(client, member.headers, task["id"], percent_complete=25)
+    [listed] = client.get(f"/projects/{project['id']}/tasks", headers=member.headers).json()
+    assert listed["percent_complete"] == 25
+
+
+def test_the_slider_is_read_only_on_a_completed_project(
+    client: TestClient, lead: Account, member: Account, project: dict, task: dict
+) -> None:
+    client.patch(f"/projects/{project['id']}", json={"status": "completed"}, headers=lead.headers)
+    response = client.patch(
+        f"/tasks/{task['id']}", json={"percent_complete": 50}, headers=member.headers
+    )
+    assert response.status_code == 409
