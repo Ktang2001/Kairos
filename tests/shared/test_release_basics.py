@@ -37,12 +37,14 @@ def test_windows_keeps_data_in_local_app_data(monkeypatch, tmp_path: Path) -> No
 
 
 def test_linux_keeps_data_in_xdg_data_home(monkeypatch, tmp_path: Path) -> None:
-    monkeypatch.setattr(app_dirs.os, "name", "posix")
-    monkeypatch.setattr(app_dirs.sys, "platform", "linux")
-    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    # Only this module sees "Linux": pathlib itself must stay on this system.
+    monkeypatch.setattr(app_dirs, "sys", SimpleNamespace(platform="linux"))
+    fake_os = SimpleNamespace(name="posix", environ={"XDG_DATA_HOME": str(tmp_path)})
+    monkeypatch.setattr(app_dirs, "os", fake_os)
     assert app_dirs.user_data_dir("W", "kairos-server", "M") == tmp_path / "kairos-server"
-    monkeypatch.delenv("XDG_DATA_HOME")
-    assert app_dirs.user_data_dir("W", "kairos", "M") == Path.home() / ".local/share/kairos"
+    fake_os.environ.clear()
+    expected = Path.home() / ".local" / "share" / "kairos"
+    assert app_dirs.user_data_dir("W", "kairos", "M") == expected
 
 
 def test_a_program_without_a_console_writes_to_a_log(monkeypatch, tmp_path: Path) -> None:

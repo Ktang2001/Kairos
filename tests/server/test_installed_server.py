@@ -71,7 +71,7 @@ def test_kairos_data_dir_overrides_both(tmp_path: Path) -> None:
     [
         ("server/db/uploads", "DATA/uploads"),
         ("my-files", "REPO/my-files"),
-        ("/srv/kairos/uploads", "/srv/kairos/uploads"),
+        ("ABSOLUTE", "ABSOLUTE"),
     ],
 )
 def test_the_upload_folder_never_depends_on_where_the_server_was_started(
@@ -80,8 +80,13 @@ def test_the_upload_folder_never_depends_on_where_the_server_was_started(
     monkeypatch.setattr(db_config, "DATA_DIR", tmp_path / "data")
     monkeypatch.delenv("KAIROS_DATA_DIR", raising=False)
     monkeypatch.chdir(tmp_path)  # anywhere else
-    resolved = db_config.resolve_upload_root(value)
-    wanted = expected.replace("DATA", str(tmp_path / "data")).replace("REPO", str(ROOT))
+    absolute = str(tmp_path / "elsewhere" / "uploads")  # absolute on every system
+    resolved = db_config.resolve_upload_root(value.replace("ABSOLUTE", absolute))
+    wanted = (
+        expected.replace("DATA", str(tmp_path / "data"))
+        .replace("REPO", str(ROOT))
+        .replace("ABSOLUTE", absolute)
+    )
     assert resolved == Path(wanted).resolve()
 
 
