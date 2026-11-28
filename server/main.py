@@ -141,12 +141,21 @@ def serve(argv: list[str] | None = None) -> None:
     """Run the server without a window (``kairos-server-headless``): for a Linux
     or Windows machine with no display, or a terminal session. Ctrl+C stops it.
 
-    The server window (``kairos-server``, server/gui.py) is the usual way; it
-    also finds a free port and shows the address to give teammates.
+    The same as the server window apart from the window: HTTPS with the same
+    self-signed certificate (made on first start, server/tls.py), whose
+    fingerprint is printed for teammates to compare, and the same refusal of a
+    database that needs ``kairos-upgrade-db``. The server window
+    (``kairos-server``, server/gui.py) also finds a free port and shows the
+    address to give teammates.
     """
     import argparse
 
     import uvicorn
+
+    from server.db.config import TLS_DIR
+    from server.db.schema_check import database_problem
+    from server.db.session import SessionLocal
+    from server.tls import ensure_server_cert, fingerprint_sha256
 
     parser = argparse.ArgumentParser(
         prog="kairos-server-headless", description="Run the Kairos server without a window."
@@ -158,8 +167,25 @@ def serve(argv: list[str] | None = None) -> None:
         "--port", type=int, default=HEADLESS_PORT, help=f"port (default {HEADLESS_PORT})"
     )
     args = parser.parse_args(argv)
+
+    if problem := database_problem(SessionLocal.kw["bind"]):
+        raise SystemExit(problem)
+    # The same files as the server window (server/gui.py CERT_PATH, KEY_PATH), so
+    # clients that pinned this server's certificate there still trust it here.
+    cert_path, key_path = TLS_DIR / "cert.pem", TLS_DIR / "key.pem"
+    ensure_server_cert(cert_path, key_path)
+    print(f"Kairos server on https://{args.host}:{args.port}")
+    print(f"Certificate fingerprint (SHA-256): {fingerprint_sha256(cert_path)}")
     # MERGE-CRITICAL: proxy_headers=False, as below and in server/gui.py.
-    uvicorn.run(app, host=args.host, port=args.port, proxy_headers=False)
+    # MERGE-CRITICAL: always HTTPS - passwords and sign-in tokens cross the network.
+    uvicorn.run(
+        app,
+        host=args.host,
+        port=args.port,
+        proxy_headers=False,
+        ssl_certfile=str(cert_path),
+        ssl_keyfile=str(key_path),
+    )
 
 
 if __name__ == "__main__":
