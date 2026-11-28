@@ -58,6 +58,10 @@ class Task(Base):
     #: Naive UTC, set when the status becomes "done" and cleared if the task
     #: is reopened.
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(), nullable=True)
+    #: The completion slider, 0-100. Always agrees with ``status`` (0 to do,
+    #: 1-99 in progress, 100 done; ``shared.statuses``), kept so by
+    #: ``task_service``. The Gantt chart fills the task's bar to it.
+    percent_complete: Mapped[int] = mapped_column(default=0, server_default="0")
 
     project: Mapped["Project"] = relationship(back_populates="tasks")  # noqa: F821
     assignee: Mapped["User | None"] = relationship()  # noqa: F821

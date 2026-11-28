@@ -37,7 +37,12 @@ def create_project(
     """Create a project in a team. Team lead or admin only."""
     try:
         project = project_service.create_project(
-            db, team_id, current_user, name=payload.name, description=payload.description
+            db,
+            team_id,
+            current_user,
+            name=payload.name,
+            description=payload.description,
+            lead_id=payload.lead_id,
         )
     except KNOWN_ERRORS as exc:
         raise http_error(exc) from None
@@ -78,7 +83,8 @@ def update_project(
     db: OrmSession = Depends(get_db),  # noqa: B008
     current_user: User = Depends(get_current_user),  # noqa: B008
 ) -> ProjectOut:
-    """Rename, re-describe or complete a project. Team lead or admin only."""
+    """Rename, re-describe or complete a project: the team's lead, an admin or the
+    project's lead. Choosing the project's lead: the team's lead or an admin."""
     try:
         project = project_service.update_project(
             db, project_id, current_user, payload.model_dump(exclude_unset=True)
@@ -125,7 +131,9 @@ def create_task(
             start_date=payload.start_date,
             due_date=payload.due_date,
             due_at=payload.due_at,
-            status=payload.status,
+            # Left out means "not sent", so a slider value alone decides the status.
+            status=payload.status if "status" in payload.model_fields_set else None,
+            percent_complete=payload.percent_complete,
         )
     except KNOWN_ERRORS as exc:
         raise http_error(exc) from None

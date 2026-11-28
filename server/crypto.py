@@ -26,10 +26,13 @@ from pathlib import Path
 from cryptography.fernet import Fernet
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from server.db.config import KEY_PATH
+
 KEY_SIZE = 32
 NONCE_SIZE = 12  # AESGCM's standard nonce size
 LENGTH_PREFIX_SIZE = 4  # struct ">I" - max ~4GiB per encrypted chunk, way above CHUNK_SIZE
-DEFAULT_KEY_PATH = Path(__file__).resolve().parent / "db" / "kairos.key"
+#: In the server's data folder (server/db/config.py): ``server/db/`` from source.
+DEFAULT_KEY_PATH = KEY_PATH
 
 
 def get_or_create_key(path: Path) -> bytes:

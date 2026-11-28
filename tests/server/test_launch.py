@@ -47,11 +47,27 @@ def test_the_headless_server_never_trusts_proxy_headers(monkeypatch: pytest.Monk
     assert seen == {"host": "0.0.0.0", "port": 8123, "proxy_headers": False}
 
 
-def test_upgrade_db_runs_alembic_upgrade_head(monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+@pytest.mark.parametrize(
+    ("note", "printed"),
+    [(None, "Database is up to date."), ("Upgraded the database.", "Upgraded the database.")],
+)
+def test_upgrade_db_says_what_it_did(
+    monkeypatch: pytest.MonkeyPatch, capsys, note: str | None, printed: str
+) -> None:
     from server.db import upgrade
 
-    calls: list = []
-    monkeypatch.setattr(upgrade.command, "upgrade", lambda config, rev: calls.append(rev))
+    monkeypatch.setattr(upgrade, "upgrade_database", lambda: note)
     upgrade.main()
-    assert calls == ["head"]
-    assert "up to date" in capsys.readouterr().out
+    assert capsys.readouterr().out.strip() == printed
+
+
+def test_upgrade_db_leaves_a_newer_database_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    from server.db import upgrade
+
+    def too_new():
+        raise upgrade.DatabaseTooNew("abc123")
+
+    monkeypatch.setattr(upgrade, "upgrade_database", too_new)
+    with pytest.raises(SystemExit) as stopped:
+        upgrade.main()
+    assert "newer version of Kairos" in str(stopped.value)

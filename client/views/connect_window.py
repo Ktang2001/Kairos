@@ -20,6 +20,7 @@ from client.views.app_shell import AppShell
 from client.views.auth_dialog import AuthDialog
 from client.views.server_tile import ServerTile
 from client.views.theme_selector import ThemeSelector
+from shared.version import VERSION
 
 _SECTION_MAX_HEIGHT = 180
 
@@ -75,7 +76,7 @@ class ConnectWindow(QMainWindow):
         discovery_listener: DiscoveryListener | None = None,
     ) -> None:
         super().__init__()
-        self.setWindowTitle("Kairos - Connect")
+        self.setWindowTitle(f"Kairos {VERSION} - Connect")
 
         self.api_client: ApiClient | None = None
         self.server_list_vm = server_list_vm or ServerListViewModel()
@@ -352,6 +353,7 @@ class ConnectWindow(QMainWindow):
             theme_manager=self.theme_manager,
             role=role,
             on_session_expired=self._on_session_expired,
+            server_id=self._current_server.id if self._current_server else None,
         )
         self._app_shell.show()
         self.hide()

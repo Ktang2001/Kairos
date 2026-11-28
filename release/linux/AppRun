@@ -1,0 +1,4 @@
+#!/bin/sh
+# Starts the program inside this AppImage (see release/build.py).
+HERE="$(dirname "$(readlink -f "$0")")"
+exec "$HERE/usr/lib/@NAME@/@NAME@" "$@"

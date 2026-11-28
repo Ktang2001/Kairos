@@ -1,9 +1,9 @@
 import logging
-from pathlib import Path
 from urllib.parse import urlsplit
 
 from sqlalchemy.orm import Session
 
+from server.db.config import resolve_upload_root
 from server.models.server_settings import ServerSettings
 
 logger = logging.getLogger(__name__)
@@ -61,7 +61,7 @@ def update_settings(
     settings = get_settings(db)
 
     if upload_root is not None:
-        resolved = Path(upload_root).expanduser().resolve()
+        resolved = resolve_upload_root(upload_root)
         try:
             resolved.mkdir(parents=True, exist_ok=True)
             probe = resolved / ".kairos_write_check"

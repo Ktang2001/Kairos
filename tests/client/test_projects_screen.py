@@ -25,7 +25,7 @@ from shared.roles import ROLE_ADMIN, ROLE_MEMBER, ROLE_PROJECT_LEAD
 from tests.client.conftest import SETUP_TIMEOUT, TEST_PASSWORD, set_live_role, unique_email
 
 WAIT_MS = 8000
-PROJECTS_ROW = 3  # Dashboard, Chat, Teams, Projects, Profile, [Users, Server Settings]
+PROJECTS_ROW = 3  # Dashboard, Chat, Teams, Projects, Conflicts, Profile, [Users, Server Settings]
 
 
 @dataclass
@@ -862,3 +862,126 @@ def test_a_task_deadline_has_an_exact_time(qtbot: QtBot, crew: Crew) -> None:
     assert due_cell == f"Nov 04, 2026 9:30 AM {zone_name(local_due)}"
     assert view.due_input.time_edit.time() == QTime(9, 30)
     assert view.due_input.zone_label.text() == zone_name(datetime(2026, 11, 4, 12, 0).astimezone())
+
+
+# ------------------------------------------- completion slider (2026-11-28)
+
+
+def test_the_slider_and_the_status_move_together(qtbot: QtBot, crew: Crew) -> None:
+    _project_with_tasks(crew, {"title": "Draft"})
+    view = _open(qtbot, crew.member)
+    view.tasks_table.selectRow(0)
+    _settle(qtbot, view)
+    assert (view.progress_spin.value(), view.status_combo.currentData()) == (0, "todo")
+
+    view.progress_slider.setValue(40)
+    assert view.progress_spin.value() == 40
+    assert view.status_combo.currentData() == "in_progress"
+    view.progress_slider.setValue(100)
+    assert view.status_combo.currentData() == "done"
+    view.progress_slider.setValue(0)
+    assert view.status_combo.currentData() == "todo"
+
+    view.status_combo.setCurrentIndex(view.status_combo.findData("done"))
+    assert view.progress_slider.value() == 100
+    view.status_combo.setCurrentIndex(view.status_combo.findData("in_progress"))
+    assert view.progress_slider.value() == 50
+    view.progress_spin.setValue(70)
+    assert view.progress_slider.value() == 70
+
+
+def test_the_slider_is_saved_and_shown_in_the_list(qtbot: QtBot, crew: Crew) -> None:
+    project = _project_with_tasks(crew, {"title": "Draft"})
+    view = _open(qtbot, crew.member)
+    view.tasks_table.selectRow(0)
+    _settle(qtbot, view)
+
+    view.progress_slider.setValue(65)
+    view.save_task_button.click()
+    _settle(qtbot, view)
+
+    [task] = crew.lead.client.list_tasks(project["id"])
+    assert (task["percent_complete"], task["status"]) == (65, "in_progress")
+    progress_column = view.tasks_table.columnCount() - 1
+    assert view.tasks_table.item(0, progress_column).text() == "65%"
+    assert view.progress_spin.value() == 65
+
+
+def test_a_new_task_can_be_created_part_done(qtbot: QtBot, crew: Crew) -> None:
+    project = _project_with_tasks(crew)
+    view = _open(qtbot, crew.member)
+    _fill_task(view, "Report")
+    view.progress_slider.setValue(30)
+    view.save_task_button.click()
+    _settle(qtbot, view)
+    [task] = crew.lead.client.list_tasks(project["id"])
+    assert (task["percent_complete"], task["status"]) == (30, "in_progress")
+
+
+def test_the_project_bar_shows_done_tasks_over_all_tasks(qtbot: QtBot, crew: Crew) -> None:
+    _project_with_tasks(
+        crew,
+        {"title": "A", "status": "done"},
+        {"title": "B", "percent_complete": 90},
+        {"title": "C"},
+        {"title": "D", "status": "done"},
+    )
+    view = _open(qtbot, crew.member)
+    assert view.project_progress.value() == 500
+    assert view.project_progress.format() == "2 of 4 tasks complete (50%)"
+    assert "2/4 done · 50%" in view.projects_list.item(0).text()
+
+
+def test_task_percent_copes_with_an_older_server() -> None:
+    from client.views.projects_view import task_percent
+
+    assert task_percent({"status": "done"}) == 100
+    assert task_percent({"status": "in_progress"}) == 50
+    assert task_percent({"status": "todo", "percent_complete": 0}) == 0
+
+
+# ------------------------------------------------ project leads (2026-11-28)
+
+
+def test_the_team_lead_chooses_the_project_lead(qtbot: QtBot, crew: Crew) -> None:
+    project = _project_with_tasks(crew)
+    view = _open(qtbot, crew.lead)
+    assert not view.project_lead_combo.isHidden()
+    index = view.project_lead_combo.findData(crew.member.user["id"])
+    view.project_lead_combo.setCurrentIndex(index)
+    view.project_lead_combo.activated.emit(index)
+    _settle(qtbot, view)
+
+    assert crew.lead.client.get_project(project["id"])["lead"]["id"] == crew.member.user["id"]
+    assert "led by Max" in view.project_summary.text()
+    assert view.project_lead_combo.currentData() == crew.member.user["id"]
+
+
+def test_a_project_lead_can_rename_and_complete_but_not_delete(qtbot: QtBot, crew: Crew) -> None:
+    project = crew.lead.client.create_project(
+        crew.team["id"], "Website", lead_id=crew.member.user["id"]
+    )
+    crew.lead.client.create_task(project["id"], title="Draft")
+    view = _open(qtbot, crew.member)
+
+    assert not view.project_manage_panel.isHidden()
+    assert not view.rename_project_button.isHidden()
+    assert not view.complete_project_button.isHidden()
+    assert view.create_project_button.isHidden()
+    assert view.delete_project_button.isHidden()
+    assert view.project_lead_combo.isHidden()
+
+    view.tasks_table.selectRow(0)
+    _settle(qtbot, view)
+    assert not view.delete_task_button.isHidden()
+
+    view.rename_project_input.setText("New Site")
+    view.rename_project_button.click()
+    _settle(qtbot, view)
+    assert crew.lead.client.list_projects(crew.team["id"])[0]["name"] == "New Site"
+
+
+def test_a_plain_member_sees_no_project_controls(qtbot: QtBot, crew: Crew) -> None:
+    _project_with_tasks(crew, {"title": "Draft"})
+    view = _open(qtbot, crew.member)
+    assert view.project_manage_panel.isHidden()

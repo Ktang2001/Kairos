@@ -9,7 +9,8 @@ the session token. Two styles of method live here, one from each branch:
 * Nick2's (teams, users, ``me``, projects, tasks, Gantt, dashboard, meetings) go
   through ``_request``, which turns every failure into an ``ApiError`` with a
   message fit to show -- the form the Teams, Users, Projects and Dashboard
-  pages expect.
+  pages expect. The project files and conflicts methods (2026-11-28) work the
+  same way, through ``_download_to`` and ``_upload_file`` for files.
 
 Both send the same ``Authorization: Bearer <token>`` header over the same
 pinned connection.
@@ -26,6 +27,9 @@ import httpx
 from client.net.cert_pinning import build_pinned_ssl_context
 
 DEFAULT_BASE_URL = "http://localhost:8000"
+
+#: Moving a project's files can take a while: minutes to send, 10 s to connect.
+FILE_TRANSFER_TIMEOUT = httpx.Timeout(300.0, connect=10.0)
 
 
 class ApiError(Exception):
@@ -409,14 +413,26 @@ class ApiClient:
         """A team's projects, active first, each with its task counts."""
         return self._request("GET", f"/teams/{team_id}/projects")
 
-    def create_project(self, team_id: int, name: str, description: str | None = None) -> dict:
-        """Create a project in a team (its lead or an admin)."""
-        return self._request(
-            "POST", f"/teams/{team_id}/projects", json={"name": name, "description": description}
-        )
+    def create_project(
+        self,
+        team_id: int,
+        name: str,
+        description: str | None = None,
+        lead_id: int | None = None,
+    ) -> dict:
+        """Create a project in a team (its lead or an admin), optionally with a project lead."""
+        body = {"name": name, "description": description}
+        if lead_id is not None:
+            body["lead_id"] = lead_id
+        return self._request("POST", f"/teams/{team_id}/projects", json=body)
+
+    def get_project(self, project_id: int) -> dict:
+        """One project with its task counts, completion and lead."""
+        return self._request("GET", f"/projects/{project_id}")
 
     def update_project(self, project_id: int, **changes) -> dict:
-        """Change any of ``name``, ``description``, ``status`` (lead or admin)."""
+        """Change any of ``name``, ``description``, ``status`` (team lead, admin or the
+        project's lead) or ``lead_id`` (team lead or admin)."""
         return self._request("PATCH", f"/projects/{project_id}", json=changes)
 
     def delete_project(self, project_id: int) -> None:
@@ -512,3 +528,99 @@ class ApiClient:
     def meeting_join_link(self, meeting_id: int) -> str:
         """The Jitsi link to open; refused if the meeting is cancelled or over."""
         return self._request("GET", f"/meetings/{meeting_id}/join")["url"]
+
+    # ------------------------------------------- project files (2026-11-28)
+
+    def _download_to(self, path: str, save_path: Path, params: dict | None = None) -> bool:
+        """Stream a signed-in GET into ``save_path``. False (and no file) for 204.
+
+        Written to a temporary name first and renamed at the end, so a broken
+        download never leaves half a file under the real name.
+        """
+        save_path = Path(save_path)
+        partial = save_path.with_name(save_path.name + ".partial")
+        try:
+            with self._http.stream(
+                "GET",
+                f"{self.base_url}{path}",
+                params=params,
+                headers=self._auth_headers(),
+                timeout=FILE_TRANSFER_TIMEOUT,
+            ) as response:
+                if response.status_code == 204:
+                    return False
+                if not response.is_success:
+                    response.read()
+                    raise ApiError(_error_message(response), response.status_code)
+                with open(partial, "wb") as out:
+                    out.writelines(response.iter_bytes())
+        except httpx.TimeoutException:
+            partial.unlink(missing_ok=True)
+            raise ApiError(_timeout_message(self.base_url)) from None
+        except httpx.TransportError:
+            partial.unlink(missing_ok=True)
+            raise ApiError(_unreachable_message(self.base_url)) from None
+        os.replace(partial, save_path)
+        return True
+
+    def _upload_file(self, path: str, field: str, file_path: Path):
+        """A signed-in multipart POST of one file; returns the decoded JSON reply."""
+        try:
+            with open(file_path, "rb") as file_obj:
+                response = self._http.post(
+                    f"{self.base_url}{path}",
+                    files={field: (Path(file_path).name, file_obj, "application/octet-stream")},
+                    headers=self._auth_headers(),
+                    timeout=FILE_TRANSFER_TIMEOUT,
+                )
+        except httpx.TimeoutException:
+            raise ApiError(_timeout_message(self.base_url)) from None
+        except httpx.TransportError:
+            raise ApiError(_unreachable_message(self.base_url)) from None
+        if response.is_success:
+            return response.json()
+        raise ApiError(_error_message(response), response.status_code)
+
+    def get_project_files(self, project_id: int) -> dict:
+        """Whether project files work on the server, its newest version, and each
+        task's folder (``{git_available, head, task_folders}``)."""
+        return self._request("GET", f"/projects/{project_id}/files")
+
+    def download_project_bundle(self, project_id: int, have: str | None, save_path: Path) -> bool:
+        """Pull: save the versions after ``have`` as a bundle file. False if up to date."""
+        params = {"have": have} if have else None
+        return self._download_to(f"/projects/{project_id}/files/bundle", save_path, params)
+
+    def push_project_bundle(self, project_id: int, bundle_path: Path) -> dict:
+        """Push: send a bundle of new versions; returns how it went (``outcome`` ...)."""
+        return self._upload_file(f"/projects/{project_id}/files/push", "bundle", bundle_path)
+
+    def list_conflicts(self) -> list[dict]:
+        """Waiting conflicts you may decide, and your own pushes waiting on a lead."""
+        return self._request("GET", "/conflicts")
+
+    def get_conflict(self, conflict_id: int) -> dict:
+        """A conflict and both versions of each of its files, as they stand now."""
+        return self._request("GET", f"/conflicts/{conflict_id}")
+
+    def compare_conflict_file(self, conflict_id: int, path: str) -> dict:
+        """The two versions of one file compared (wording and formatting)."""
+        return self._request("GET", f"/conflicts/{conflict_id}/compare", params={"path": path})
+
+    def download_conflict_file(
+        self, conflict_id: int, side: str, path: str, save_path: Path
+    ) -> None:
+        """Save one version (``side``: "current" or "incoming") of a conflicted file."""
+        self._download_to(f"/conflicts/{conflict_id}/file", save_path, {"path": path, "side": side})
+
+    def download_conflict_pages(
+        self, conflict_id: int, side: str, path: str, save_path: Path
+    ) -> None:
+        """Save one version of a conflicted file as a PDF of its pages."""
+        self._download_to(
+            f"/conflicts/{conflict_id}/pages", save_path, {"path": path, "side": side}
+        )
+
+    def resolve_conflict(self, conflict_id: int, choices: list[dict]) -> dict:
+        """Decide every file: ``choices`` are ``{path, keep, current_oid, incoming_oid}``."""
+        return self._request("POST", f"/conflicts/{conflict_id}/resolve", json={"choices": choices})

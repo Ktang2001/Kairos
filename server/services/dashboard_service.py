@@ -33,7 +33,7 @@ from server.schemas.dashboard import (
     Workload,
 )
 from server.schemas.meeting import as_utc, to_meeting_out
-from server.schemas.project import count_statuses
+from server.schemas.project import count_statuses, percent_done
 from server.schemas.user import to_user_out
 from server.services import meeting_service, team_service
 from shared.statuses import ProjectStatus, TaskStatus
@@ -125,10 +125,6 @@ def _deadline_order(item: Task | Subtask) -> tuple:
     return (item.due_date, item.due_at or datetime.max, item.id)
 
 
-def _percent(done: int, total: int) -> float:
-    return round(done / total * 100, 1) if total else 0.0
-
-
 def _was_done_on_time(task: Task) -> bool | None:
     """Whether a done task was marked done by its deadline: True, False, or
     None when it isn't done or had no deadline.
@@ -203,7 +199,7 @@ def build_dashboard(db: OrmSession, viewer: User, *, today: date, now: datetime)
         ),
         upcoming_meetings=len(meetings),
         subtasks=count_statuses(all_subtasks),
-        percent_complete=_percent(task_counts.done, task_counts.total),
+        percent_complete=percent_done(task_counts.done, task_counts.total),
         completed_on_time=sum(1 for flag in on_time if flag is True),
         completed_late=sum(1 for flag in on_time if flag is False),
         completed_by_week=_completed_by_week(tasks, now),
@@ -243,7 +239,7 @@ def build_dashboard(db: OrmSession, viewer: User, *, today: date, now: datetime)
                 team_name=team_names[project.team_id],
                 status=ProjectStatus(project.status),
                 tasks=counts,
-                percent_complete=_percent(counts.done, counts.total),
+                percent_complete=percent_done(counts.done, counts.total),
                 overdue=sum(1 for t in project.tasks if _is_overdue(t, clock)),
                 subtasks=count_statuses([s for t in project.tasks for s in t.subtasks]),
                 due_soon=sum(1 for t in project.tasks if _is_due_soon(t, clock)),

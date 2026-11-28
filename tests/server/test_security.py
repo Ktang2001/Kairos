@@ -62,6 +62,10 @@ def test_only_the_attachment_upload_route_skips_the_size_limit() -> None:
     # It enforces the server's own, admin-configurable upload limit instead.
     assert UNLIMITED_PATHS.fullmatch("/conversations/12/attachments")
     assert not UNLIMITED_PATHS.fullmatch("/conversations/12/attachments/extra")
+    assert UNLIMITED_PATHS.fullmatch("/projects/7/files/push")
+    assert not UNLIMITED_PATHS.fullmatch("/projects/7/files/push/extra")
+    assert not UNLIMITED_PATHS.fullmatch("/projects/7/files")
+    assert not UNLIMITED_PATHS.fullmatch("/projects/7/tasks")
     assert not UNLIMITED_PATHS.fullmatch("/teams")
     assert not UNLIMITED_PATHS.fullmatch("/messages")
 

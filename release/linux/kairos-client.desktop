@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Kairos
+Comment=Team projects, tasks, files and chat
+Exec=kairos
+Icon=kairos-client
+Categories=Office;ProjectManagement;
+Terminal=false

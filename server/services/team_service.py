@@ -269,12 +269,18 @@ def remove_member(db: OrmSession, team_id: int, actor: User, *, user_id: int) ->
 
 
 def _unassign_team_work(db: OrmSession, team_id: int, user_id: int) -> None:
-    """Unassign ``user_id`` from every task and subtask in this team's projects.
+    """Unassign ``user_id`` from every task and subtask in this team's projects,
+    and stop them leading any of its projects.
 
     Only this team's work: the same person may still be on other teams, and
     their assignments there are untouched. Runs in the caller's transaction,
     so the removal and the unassigning commit (or fail) together.
     """
+    db.execute(
+        update(Project)
+        .where(Project.team_id == team_id, Project.lead_id == user_id)
+        .values(lead_id=None)
+    )
     team_task_ids = select(Task.id).join(Project).where(Project.team_id == team_id)
     db.execute(
         update(Task)

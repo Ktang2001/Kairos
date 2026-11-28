@@ -41,6 +41,10 @@ if TYPE_CHECKING:
 MAX_TITLE_LENGTH = 200
 MAX_TASK_DESCRIPTION_LENGTH = 5000
 
+#: The completion slider: a whole percentage. Sending it also sets the status
+#: (0 to do, 1-99 in progress, 100 done - shared/statuses.py).
+Percent = Annotated[int, Field(ge=0, le=100)]
+
 
 def _blank_to_none(value: str | None) -> str | None:
     """Treat an empty description (after whitespace stripping) as no description."""
@@ -110,6 +114,7 @@ class TaskCreate(_DatesInOrder):
     description: Description = None
     assignee_id: int | None = None
     status: TaskStatus = TaskStatus.TODO
+    percent_complete: Percent | None = None
 
 
 class TaskUpdate(_NoNullRequiredFields, _DatesInOrder):
@@ -122,12 +127,16 @@ class TaskUpdate(_NoNullRequiredFields, _DatesInOrder):
 
     model_config = ConfigDict(str_strip_whitespace=True)
 
+    #: Every task also always has a slider value.
+    _required: ClassVar[tuple[str, ...]] = ("title", "status", "percent_complete")
+
     version: int | None = Field(default=None, ge=1)
 
     title: Title | None = Field(default=None, min_length=1, max_length=MAX_TITLE_LENGTH)
     description: Description = None
     assignee_id: int | None = None
     status: TaskStatus | None = None
+    percent_complete: Percent | None = None
 
 
 class SubtaskCreate(_DatesInOrder):
@@ -195,6 +204,8 @@ class TaskOut(BaseModel):
     subtasks_total: int
     depends_on: list[int]
     version: int
+    #: The completion slider, 0-100; agrees with ``status``.
+    percent_complete: int
     #: Who holds this task's subtasks (no repeats, lowest id first), so a list of
     #: tasks can show someone the work assigned to them inside other people's tasks.
     subtask_assignee_ids: list[int]
@@ -239,6 +250,7 @@ def _task_fields(task: "Task") -> dict:
         "subtasks_total": len(task.subtasks),
         "depends_on": [other.id for other in task.depends_on],
         "version": task.version,
+        "percent_complete": task.percent_complete,
         "subtask_assignee_ids": sorted({s.assignee_id for s in task.subtasks if s.assignee_id}),
     }
 

@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from server.models.task import task_dependencies
 from server.services import gantt_service
+from shared.statuses import IN_PROGRESS_PERCENT
 from tests.server.conftest import Account
 
 D = date(2026, 11, 2)  # A fixed Monday, so tests don't depend on today's date.
@@ -375,14 +376,17 @@ def test_undated_tasks_and_subtasks_are_listed_as_unscheduled(
     assert chart["unscheduled"][1]["id"] == undated["id"]
 
 
-def test_progress_follows_status_and_subtasks(
+def test_progress_follows_the_completion_slider(
     client: TestClient, member: Account, project: dict, fixed_today: date
 ) -> None:
+    """Since 2026-11-28 a task's bar fills to its slider, which follows the status
+    unless the team moves it (before, it was worked out from the subtasks)."""
     pid = project["id"]
     dates = {"start_date": day(11), "due_date": day(12)}
     _add_task(client, member.headers, pid, title="Todo", **dates)
     _add_task(client, member.headers, pid, title="Doing", status="in_progress", **dates)
     _add_task(client, member.headers, pid, title="Done", status="done", **dates)
+    _add_task(client, member.headers, pid, title="Slid", percent_complete=72, **dates)
     split = _add_task(client, member.headers, pid, title="Split", status="in_progress", **dates)
     for status in ("done", "todo", "todo"):
         client.post(
@@ -393,12 +397,15 @@ def test_progress_follows_status_and_subtasks(
 
     rows = {r["title"]: r for r in _gantt(client, member.headers, pid)["rows"]}
     assert rows["Todo"]["progress"] == 0
-    assert rows["Doing"]["progress"] == gantt_service.IN_PROGRESS_WITHOUT_SUBTASKS
+    assert rows["Doing"]["progress"] == IN_PROGRESS_PERCENT
     assert rows["Done"]["progress"] == 100
-    assert rows["Split"]["progress"] == 33
+    assert rows["Slid"]["progress"] == 72
+    assert rows["Slid"]["status"] == "in_progress"
+    # Ticking subtasks off doesn't move the slider: the team sets it.
+    assert rows["Split"]["progress"] == IN_PROGRESS_PERCENT
 
 
-def test_all_subtasks_done_but_task_open_is_not_shown_as_finished(
+def test_an_open_task_is_never_shown_as_finished(
     client: TestClient, member: Account, project: dict, fixed_today: date
 ) -> None:
     task = _add_task(client, member.headers, project["id"], start_date=day(11), due_date=day(12))
@@ -407,8 +414,9 @@ def test_all_subtasks_done_but_task_open_is_not_shown_as_finished(
         json={"title": "Only", "status": "done"},
         headers=member.headers,
     )
+    client.patch(f"/tasks/{task['id']}", json={"percent_complete": 99}, headers=member.headers)
     row = _gantt(client, member.headers, project["id"])["rows"][0]
-    assert row["progress"] == 99
+    assert (row["progress"], row["status"]) == (99, "in_progress")
 
 
 def test_overdue_means_past_the_end_and_not_done(

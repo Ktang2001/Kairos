@@ -1,4 +1,4 @@
-from PySide6.QtCore import QObject, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, QSettings, QTimer, Signal, Slot
 from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 
 from client.api_client import ApiClient
 from client.theme import ThemeManager
+from client.viewmodels.conflicts_viewmodel import ConflictsViewModel
 from client.viewmodels.dashboard_viewmodel import DashboardViewModel
 from client.viewmodels.meeting_preferences import MeetingPreferences
 from client.viewmodels.meeting_reminders import MeetingReminders
@@ -21,6 +22,7 @@ from client.viewmodels.session import Session
 from client.viewmodels.teams_viewmodel import TeamsViewModel
 from client.viewmodels.users_viewmodel import UsersViewModel
 from client.views.chat_page import ChatPage
+from client.views.conflicts_page import ConflictsPage
 from client.views.dashboard_page import DashboardPage
 from client.views.profile_page import ProfilePage
 from client.views.projects_view import ProjectsView
@@ -32,6 +34,8 @@ from client.views.users_view import UsersView
 from shared.roles import ROLE_ADMIN, ROLE_MEMBER
 
 NAV_WIDTH = 140
+#: The Conflicts page's place in the left-hand menu.
+CONFLICTS_ROW = 4
 
 
 class _SessionExpiry(QObject):
@@ -49,7 +53,9 @@ AUTO_REFRESH_MS = 30_000
 
 class AppShell(QMainWindow):
     """The signed-in app: a left-hand nav list switching between Dashboard, Chat,
-    Teams, Projects (tasks and the Gantt chart), Profile (meeting preferences)
+    Teams, Projects (tasks, the Gantt chart and project files), Conflicts (files
+    two people changed, for a lead to decide; it shows how many wait for you),
+    Profile (meeting preferences)
     and - only for global admins - Users (role changes) and Server Settings.
     This is the one place access level actually changes what's on screen: a
     non-admin never sees the nav entry at all, not just a disabled one.
@@ -70,6 +76,8 @@ class AppShell(QMainWindow):
         role: str | None = None,
         on_session_expired=None,
         meeting_preferences: MeetingPreferences | None = None,
+        server_id: str | None = None,
+        settings: QSettings | None = None,
     ) -> None:
         super().__init__(parent)
         self.setWindowTitle("Kairos")
@@ -84,7 +92,7 @@ class AppShell(QMainWindow):
         api_client.on_session_expired = self._report_session_expired
         self.theme_manager = theme_manager or ThemeManager()
 
-        nav_items = ["Dashboard", "Chat", "Teams", "Projects", "Profile"]
+        nav_items = ["Dashboard", "Chat", "Teams", "Projects", "Conflicts", "Profile"]
         if is_admin:
             nav_items += ["Users", "Server Settings"]
 
@@ -125,6 +133,7 @@ class AppShell(QMainWindow):
                 "email": "",
                 "role": role or (ROLE_ADMIN if is_admin else ROLE_MEMBER),
             },
+            server_id=server_id,
         )
         self.dashboard_viewmodel = DashboardViewModel(session, parent=self)
         self.dashboard_page = DashboardPage(self.dashboard_viewmodel, self.meetings_viewmodel)
@@ -135,12 +144,17 @@ class AppShell(QMainWindow):
         self.profile_page = ProfilePage(
             self.meeting_preferences, self.meetings_viewmodel, kairos_name=display_name
         )
+        self.projects_page = ProjectsView(self.projects_viewmodel, files_settings=settings)
+        self.conflicts_viewmodel = ConflictsViewModel(session, parent=self)
+        self.conflicts_page = ConflictsPage(self.conflicts_viewmodel)
+        self.conflicts_viewmodel.count_changed.connect(self._show_conflict_count)
 
         self.pages = QStackedWidget()
         self.pages.addWidget(self.dashboard_page)
         self.pages.addWidget(self.chat_page)
         self.pages.addWidget(self.teams_page)
         self.pages.addWidget(self.projects_page)
+        self.pages.addWidget(self.conflicts_page)
         self.pages.addWidget(self.profile_page)
 
         self.users_viewmodel: UsersViewModel | None = None
@@ -158,10 +172,12 @@ class AppShell(QMainWindow):
         # starts loading now in the background.
         self.refresh_timer = QTimer(self)
         self.refresh_timer.setInterval(AUTO_REFRESH_MS)
-        self.refresh_timer.timeout.connect(self.refresh_current_page)
+        self.refresh_timer.timeout.connect(self._on_refresh_timer)
         self.refresh_timer.start()
         self.dashboard_viewmodel.refresh()
         self.meeting_reminders.start()
+        # How many conflicts wait for this person, for the menu.
+        self.conflicts_viewmodel.refresh()
 
         self.header_label = QLabel(f"Signed in as {display_name} - {server_label}")
         switch_button = QPushButton("Switch Server / Account")
@@ -211,6 +227,8 @@ class AppShell(QMainWindow):
         self.refresh_timer.stop()
         self.meeting_reminders.stop()
         self.reminder_notifier.close_all()
+        self.projects_page.files_viewmodel.cleanup()
+        self.conflicts_viewmodel.cleanup()
         super().closeEvent(event)
 
     def _on_nav_changed(self, index: int) -> None:
@@ -219,6 +237,16 @@ class AppShell(QMainWindow):
         if index >= 0:
             self.pages.setCurrentIndex(index)
             self.refresh_current_page()
+
+    def _on_refresh_timer(self) -> None:
+        """Reload the page showing, and keep the Conflicts count in the menu current."""
+        self.refresh_current_page()
+        if self.pages.currentWidget() is not self.conflicts_page:
+            self.conflicts_viewmodel.refresh()
+
+    def _show_conflict_count(self, count: int) -> None:
+        """ "Conflicts (2)" in the menu when two wait for you to choose."""
+        self.nav_list.item(CONFLICTS_ROW).setText(f"Conflicts ({count})" if count else "Conflicts")
 
     def refresh_current_page(self) -> None:
         """Reload the Dashboard, Teams, Projects or Users page if it is the one
@@ -231,5 +259,7 @@ class AppShell(QMainWindow):
             self.teams_viewmodel.refresh()
         elif current is self.projects_page:
             self.projects_viewmodel.refresh()
+        elif current is self.conflicts_page:
+            self.conflicts_viewmodel.refresh()
         elif current is not None and current is self.users_page:
             self.users_viewmodel.refresh()

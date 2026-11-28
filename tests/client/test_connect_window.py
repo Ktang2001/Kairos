@@ -23,6 +23,8 @@ def _no_dashboard_request(monkeypatch) -> None:
     monkeypatch.setattr(ApiClient, "get_dashboard", offline)
     # The app window also polls for upcoming meetings (reminders): none here.
     monkeypatch.setattr(ApiClient, "list_upcoming_meetings", lambda self: [])
+    # The Conflicts count in the menu loads at once too.
+    monkeypatch.setattr(ApiClient, "list_conflicts", offline)
 
 
 def _isolated_viewmodel(tmp_path) -> ServerListViewModel:

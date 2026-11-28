@@ -42,8 +42,7 @@ from client.main_thread_gc import MainThreadGarbageCollector
 from client.viewmodels.background import wait_until_idle
 from server.db.session import configure_sqlite, get_db, open_session
 from server.main import create_app
-from server.models import Base
-from server.models.server_settings import ServerSettings
+from server.models import Base, ServerSettings
 from server.tls import ensure_server_cert
 
 TEST_PASSWORD = "correct-horse-battery"
@@ -120,7 +119,8 @@ def free_port() -> int:
 
 @pytest.fixture(scope="session")
 def live_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
-    database_file: Path = tmp_path_factory.mktemp("live") / "client-tests.db"
+    folder = tmp_path_factory.mktemp("live")
+    database_file: Path = folder / "client-tests.db"
     engine = configure_sqlite(
         create_engine(
             f"sqlite:///{database_file.as_posix()}", connect_args={"check_same_thread": False}
@@ -128,20 +128,21 @@ def live_server(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     )
     Base.metadata.create_all(engine)
     factory = sessionmaker(bind=engine, autoflush=False, autocommit=False)
-    _LIVE_DB["factory"] = factory
-    # The settings row a migrated database gets from its migration
-    # (80896866bfa4); create_all makes the table only. Meetings read it for
-    # the Jitsi address, uploads for the folder and size limit.
+    # The settings row a real server's migration makes (80896866bfa4; create_all
+    # makes the table only). Meetings read it for the Jitsi address. Without it the
+    # routes that store files (attachments, project files) answer 500 -- and a 500 closes the
+    # connection, which other requests sharing it then fail on at random.
     with factory() as db:
         db.add(
             ServerSettings(
                 id=1,
                 display_name="Live Test Server",
-                upload_root=str(database_file.parent / "uploads"),
-                max_upload_size_bytes=10 * 1024 * 1024,
+                upload_root=str(folder / "uploads"),
+                max_upload_size_bytes=50 * 1024 * 1024,
             )
         )
         db.commit()
+    _LIVE_DB["factory"] = factory
 
     def override_get_db(request: Request = None) -> Iterator[Session]:  # type: ignore[assignment]
         # Same per-request locking as the real get_db (server.db.session).

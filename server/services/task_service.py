@@ -5,7 +5,9 @@ Permissions come from the team that owns the task's project:
 * Any member of that team (or an admin) may create, view and edit tasks and
   subtasks: title, description, assignee, start and due dates, status. They may
   also add and remove dependencies between tasks.
-* Only the team's lead or an admin may delete tasks and subtasks.
+* Only the team's lead, an admin or the project's own lead may delete tasks
+  and subtasks (``project_service.can_lead_project``; the project lead since
+  2026-11-28).
 * Anyone else gets ``TaskNotFound``/``SubtaskNotFound``, never a 403, so ids
   cannot be probed -- the same rule as teams and projects.
 
@@ -26,6 +28,10 @@ A completed project is read-only: its tasks, subtasks and dependencies can be
 viewed but not created, changed or deleted (``ProjectCompleted``) until the
 team's lead or an admin reopens it. Decided 2026-10-26; before, finished
 projects quietly kept accepting new work.
+
+A task's completion slider (``percent_complete``, 0-100) and its status are
+linked (decided 2026-11-28; ``shared.statuses``): setting either one sets the
+other, and a change that sends both must agree (``ProgressDisagreesWithStatus``).
 """
 
 from collections import deque
@@ -42,9 +48,14 @@ from server.models.subtask import Subtask
 from server.models.task import Task
 from server.models.team import Team
 from server.models.user import User
-from server.services import project_service, team_service
+from server.services import project_service
 from shared.date_rules import DEFAULT_DUE_TIME
-from shared.statuses import ProjectStatus, TaskStatus
+from shared.statuses import (
+    ProjectStatus,
+    TaskStatus,
+    percent_for_status,
+    status_for_percent,
+)
 
 
 def utcnow() -> datetime:
@@ -119,6 +130,11 @@ class SubtaskChanged(Exception):
     """Someone else saved the subtask after the version this edit started from."""
 
 
+class ProgressDisagreesWithStatus(Exception):
+    """A change sent both a slider value and a status, and they mean different
+    things (e.g. done at 40 %)."""
+
+
 def _check_version(item: Task | Subtask, changes: dict[str, Any], error: type[Exception]) -> None:
     """Take the version the edit started from out of ``changes`` (it isn't a
     field to set) and refuse the edit if the item has been saved since."""
@@ -185,6 +201,24 @@ def _apply_status(task: Task, status: TaskStatus) -> None:
     task.status = status
 
 
+def _apply_progress(task: Task, status: TaskStatus | None, percent: int | None) -> None:
+    """Set the status and/or the completion slider, keeping the two linked.
+
+    A slider value decides the status (0 to do, 1-99 in progress, 100 done).
+    A status on its own moves the slider (``percent_for_status``). ``None``
+    means "not sent"; with neither sent nothing changes.
+    """
+    if percent is not None:
+        implied = status_for_percent(percent)
+        if status is not None and status != implied:
+            raise ProgressDisagreesWithStatus(task.id)
+        task.percent_complete = percent
+        _apply_status(task, implied)
+    elif status is not None:
+        task.percent_complete = percent_for_status(status, task.percent_complete)
+        _apply_status(task, status)
+
+
 def _reload_task(db: OrmSession, task_id: int) -> Task:
     """The task as just committed, with everything the response needs loaded."""
     task = db.scalar(_task_query().where(Task.id == task_id))
@@ -226,13 +260,16 @@ def create_task(
     assignee_id: int | None,
     start_date: date | None,
     due_date: date | None,
-    status: TaskStatus,
+    status: TaskStatus | None,
     due_at: datetime | None = None,
+    percent_complete: int | None = None,
 ) -> Task:
     """Create a task in a project the actor can see. The assignee must be on the team.
 
     ``due_at`` is the exact deadline (aware); ``due_date`` is its date in the
-    sender's zone, or the only thing sent (see ``due_moment``).
+    sender's zone, or the only thing sent (see ``due_moment``). ``status`` and
+    ``percent_complete`` are None when not sent; with neither, the task starts
+    to do at 0 %.
     """
     project, team = project_service.get_visible_project(db, project_id, actor)
     _require_open(project)
@@ -247,8 +284,9 @@ def create_task(
         due_date=due_date,
         due_at=due_moment(due_at, due_date),
         status=TaskStatus.TODO,
+        percent_complete=0,
     )
-    _apply_status(task, status)
+    _apply_progress(task, status, percent_complete)
     db.add(task)
     db.commit()
     return _reload_task(db, task.id)
@@ -287,11 +325,9 @@ def update_task(db: OrmSession, task_id: int, actor: User, changes: dict[str, An
     _check_dates(task, changes)
     _set_due_moment(task, changes)
 
+    _apply_progress(task, changes.pop("status", None), changes.pop("percent_complete", None))
     for field, value in changes.items():
-        if field == "status":
-            _apply_status(task, value)
-        else:
-            setattr(task, field, value)
+        setattr(task, field, value)
     # Every request that changes data holds the database's write lock from its
     # first read (server/db/session.py), so the check above and this bump
     # can't interleave with another save.
@@ -301,10 +337,11 @@ def update_task(db: OrmSession, task_id: int, actor: User, changes: dict[str, An
 
 
 def delete_task(db: OrmSession, task_id: int, actor: User) -> None:
-    """Delete a task, its subtasks and its dependency links. Lead or admin only."""
+    """Delete a task, its subtasks and its dependency links. Team lead, admin or
+    project lead only."""
     task, team = get_visible_task(db, task_id, actor)
-    if not team_service.can_manage(team, actor):
-        raise team_service.NotTeamManager(team.id)
+    if not project_service.can_lead_project(task.project, team, actor):
+        raise project_service.NotProjectLead(task.project_id)
     _require_open(task.project)
     db.delete(task)
     db.commit()
@@ -436,10 +473,10 @@ def update_subtask(db: OrmSession, subtask_id: int, actor: User, changes: dict[s
 
 
 def delete_subtask(db: OrmSession, subtask_id: int, actor: User) -> None:
-    """Delete a subtask. Lead or admin only."""
+    """Delete a subtask. Team lead, admin or project lead only."""
     subtask, team = _get_visible_subtask(db, subtask_id, actor)
-    if not team_service.can_manage(team, actor):
-        raise team_service.NotTeamManager(team.id)
+    if not project_service.can_lead_project(subtask.task.project, team, actor):
+        raise project_service.NotProjectLead(subtask.task.project_id)
     _require_open(subtask.task.project)
     db.delete(subtask)
     db.commit()

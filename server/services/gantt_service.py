@@ -18,10 +18,10 @@ from server.schemas.user import to_user_out
 from server.services import project_service, task_service
 from server.services.dashboard_service import local_today
 from server.services.task_service import utcnow
-from shared.statuses import TaskStatus
+from shared.statuses import IN_PROGRESS_PERCENT, TaskStatus
 
-#: Progress shown for an in-progress task with no subtasks to count.
-IN_PROGRESS_WITHOUT_SUBTASKS = 50
+#: Progress shown for an in-progress subtask (a subtask has no slider).
+IN_PROGRESS_WITHOUT_SUBTASKS = IN_PROGRESS_PERCENT
 
 
 def bar_dates(start: date | None, due: date | None) -> tuple[date | None, date | None, bool]:
@@ -39,20 +39,14 @@ def bar_dates(start: date | None, due: date | None) -> tuple[date | None, date |
 
 
 def task_progress(task: Task) -> int:
-    """How far along a task is, 0-100.
+    """How far along a task is, 0-100: its completion slider.
 
-    Done is 100. Otherwise, with subtasks, the share of them that are done
-    (rounded down, so an unfinished task never shows 100). Without subtasks:
-    0 for to-do, ``IN_PROGRESS_WITHOUT_SUBTASKS`` for in progress.
+    Since 2026-11-28 the team sets this themselves (``Task.percent_complete``,
+    linked to the status). Before, it was worked out from the status and the
+    share of subtasks done; the migration that added the slider started every
+    existing task at that old value, so no bar changed when it was introduced.
     """
-    if task.status == TaskStatus.DONE:
-        return 100
-    if task.subtasks:
-        done = sum(1 for s in task.subtasks if s.status == TaskStatus.DONE)
-        return min(99, done * 100 // len(task.subtasks))
-    if task.status == TaskStatus.IN_PROGRESS:
-        return IN_PROGRESS_WITHOUT_SUBTASKS
-    return 0
+    return task.percent_complete
 
 
 def _subtask_progress(status: str) -> int:

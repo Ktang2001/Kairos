@@ -231,6 +231,44 @@ def test_existing_deadlines_get_end_of_day_when_upgraded(tmp_path: Path) -> None
     command.downgrade(cfg, "bd9be5aae993")
 
 
+def test_the_slider_migration_keeps_every_gantt_bar_where_it_was(tmp_path: Path) -> None:
+    """Existing tasks start at the fill their bar had before the slider existed."""
+    database_file = tmp_path / "slider.db"
+    cfg = Config(str(ALEMBIC_INI))
+    cfg.set_main_option("sqlalchemy.url", f"sqlite:///{database_file.as_posix()}")
+    command.upgrade(cfg, "c3ae6a91adde")
+
+    conn = sqlite3.connect(database_file)
+    try:
+        conn.execute(
+            "insert into projects (id, team_id, name, status) values (1, 1, 'P', 'active')"
+        )
+        tasks = {1: "todo", 2: "in_progress", 3: "done", 4: "in_progress", 5: "in_progress"}
+        for task_id, status in tasks.items():
+            conn.execute(
+                "insert into tasks (id, project_id, title, status) values (?, 1, 't', ?)",
+                (task_id, status),
+            )
+        # Task 4: one of three subtasks done (33 %); task 5: none of two (still "started").
+        for task_id, status in [(4, "done"), (4, "todo"), (4, "todo"), (5, "todo"), (5, "todo")]:
+            conn.execute(
+                "insert into subtasks (task_id, title, status) values (?, 's', ?)",
+                (task_id, status),
+            )
+        conn.commit()
+    finally:
+        conn.close()
+
+    command.upgrade(cfg, "head")
+
+    conn = sqlite3.connect(database_file)
+    try:
+        percents = dict(conn.execute("select id, percent_complete from tasks"))
+    finally:
+        conn.close()
+    assert percents == {1: 0, 2: 50, 3: 100, 4: 33, 5: 1}
+
+
 # ------------------------------------------- database version (found in use)
 
 
