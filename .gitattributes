@@ -1,0 +1,3 @@
+# Never change line endings in binary documents (a PDF can be all ASCII,
+# which Git would otherwise treat as text and corrupt on checkout).
+*.pdf binary
