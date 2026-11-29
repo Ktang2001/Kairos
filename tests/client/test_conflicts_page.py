@@ -19,6 +19,7 @@ from client.views.app_shell import CONFLICTS_ROW, AppShell
 from client.views.conflicts_page import ConflictsPage, column_letter
 from client.views.document_render import page_html, rows_html, segments_html, summary_text
 from client.views.page_compare import changed_regions, pdf_pages
+from server.services.document_pages import find_soffice
 from shared.roles import ROLE_ADMIN, ROLE_MEMBER
 from tests.client.test_projects_screen import (
     WAIT_MS,
@@ -373,7 +374,9 @@ def test_another_member_sees_no_conflicts(
 
 
 @needs_git
-@pytest.mark.skipif(shutil.which("soffice") is None, reason="needs LibreOffice")
+# The app's own search (PATH, then the usual install folders), not PATH alone:
+# the Windows installer doesn't add LibreOffice to PATH.
+@pytest.mark.skipif(find_soffice() is None, reason="needs LibreOffice")
 def test_page_pictures_show_both_versions_with_changes_outlined(
     qtbot: QtBot, crew: Crew, conflict  # noqa: F811
 ) -> None:
