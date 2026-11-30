@@ -2,4 +2,4 @@
 (tests/shared/test_version.py checks); a release is tagged ``v<VERSION>``
 (docs/RELEASING.md)."""
 
-VERSION = "0.1.0"
+VERSION = "0.1.2"
