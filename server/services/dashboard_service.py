@@ -30,7 +30,7 @@ from server.schemas.dashboard import (
     TaskBrief,
     Workload,
 )
-from server.schemas.project import count_statuses
+from server.schemas.project import count_statuses, percent_done
 from server.schemas.user import to_user_out
 from server.services import team_service
 from shared.statuses import ProjectStatus, TaskStatus
@@ -70,10 +70,6 @@ def _is_due_soon(task: Task | Subtask, today: date) -> bool:
         and task.due_date is not None
         and today <= task.due_date <= today + timedelta(days=DUE_SOON_DAYS)
     )
-
-
-def _percent(done: int, total: int) -> float:
-    return round(done / total * 100, 1) if total else 0.0
 
 
 def build_dashboard(db: OrmSession, viewer: User, *, today: date, now: datetime) -> DashboardOut:
@@ -147,7 +143,7 @@ def build_dashboard(db: OrmSession, viewer: User, *, today: date, now: datetime)
                 team_name=team_names[project.team_id],
                 status=ProjectStatus(project.status),
                 tasks=counts,
-                percent_complete=_percent(counts.done, counts.total),
+                percent_complete=percent_done(counts.done, counts.total),
                 overdue=sum(1 for t in project.tasks if _is_overdue(t, today)),
             )
         )

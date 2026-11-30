@@ -40,11 +40,24 @@ def can_manage_users(me: dict) -> bool:
 
 
 def can_manage_projects(me: dict, team: dict) -> bool:
-    """Create, rename, complete and delete a team's projects: its lead or an admin."""
+    """Create and delete a team's projects, and choose each one's lead: the
+    team's lead or an admin."""
     return can_manage_team(me, team)
 
 
-def can_delete_tasks(me: dict, team: dict) -> bool:
-    """Delete tasks and subtasks: the team's lead or an admin. (Any member may
-    create, edit and assign them.)"""
-    return can_manage_team(me, team)
+def leads_project(me: dict, project: dict | None) -> bool:
+    """True if ``me`` is this project's own lead (``project["lead"]``)."""
+    lead = (project or {}).get("lead")
+    return lead is not None and lead["id"] == me.get("id")
+
+
+def can_lead_project(me: dict, team: dict, project: dict | None) -> bool:
+    """Rename, complete/reopen a project and resolve its file conflicts: the
+    team's lead, an admin, or the project's own lead."""
+    return can_manage_team(me, team) or leads_project(me, project)
+
+
+def can_delete_tasks(me: dict, team: dict, project: dict | None = None) -> bool:
+    """Delete tasks and subtasks: the team's lead, an admin, or the project's
+    own lead. (Any member may create, edit and assign them.)"""
+    return can_lead_project(me, team, project)

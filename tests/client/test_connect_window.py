@@ -21,6 +21,8 @@ def _no_dashboard_request(monkeypatch) -> None:
         raise ApiError("offline in this test")
 
     monkeypatch.setattr(ApiClient, "get_dashboard", offline)
+    # The Conflicts count in the menu loads at once too.
+    monkeypatch.setattr(ApiClient, "list_conflicts", offline)
 
 
 def _isolated_viewmodel(tmp_path) -> ServerListViewModel:

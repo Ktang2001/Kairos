@@ -152,6 +152,19 @@ def test_project_task_counts_follow_the_tasks(
     assert counts == {"todo": 2, "in_progress": 1, "done": 1, "total": 4}
 
 
+def test_project_completion_is_done_tasks_over_all_tasks(
+    client: TestClient, member: Account, project: dict
+) -> None:
+    url = f"/projects/{project['id']}"
+    assert client.get(url, headers=member.headers).json()["percent_complete"] == 0.0
+    # A task's slider doesn't count towards the project until the task is done.
+    for status in ("done", "in_progress", "todo"):
+        _add_task(client, member.headers, project["id"], status=status)
+    assert client.get(url, headers=member.headers).json()["percent_complete"] == 33.3
+    [listed] = client.get(f"/teams/{project['team_id']}/projects", headers=member.headers).json()
+    assert listed["percent_complete"] == 33.3
+
+
 # --------------------------------------------------------------------- update
 
 

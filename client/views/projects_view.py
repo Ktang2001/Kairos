@@ -1,15 +1,23 @@
 """The Projects screen (context.md goals #4-#6, and the Gantt chart).
 
 Top: which team. Left: the team's projects, and -- for the team's lead or an
-admin -- creating, renaming, completing and deleting them. Right, for the
-chosen project, two tabs:
+admin -- creating, renaming, completing and deleting them, and choosing each
+project's own lead. A project's lead may rename, complete and reopen that one
+project (and delete its tasks and subtasks). Right, for the
+chosen project, three tabs:
 
 * **Tasks**: the task list, and an editor for the chosen (or a new) task:
-  title, description, who it's assigned to, start and due dates, status, the
-  tasks it waits on, and its subtasks (tick them off as they're done, and
-  give each one an assignee and dates).
+  title, description, who it's assigned to, start and due dates, status, its
+  completion slider (linked to the status: 0 % to do, 1-99 % in progress,
+  100 % done), the tasks it waits on, and its subtasks (tick them off as
+  they're done, and give each one an assignee and dates).
 * **Gantt**: the project's timeline (``client.views.gantt_chart``). Clicking a
   bar opens that task on the Tasks tab.
+* **Files**: the project's documents, on this computer and the server, with
+  every saved version (``client.views.project_files_panel``). Each task has a
+  folder; "Open task folder" in the task editor opens it.
+
+Under the project's name, a bar shows its completion: done tasks / all tasks.
 
 Actions you can't take are hidden, not just disabled (see
 ``client.viewmodels.permissions``); the server enforces the rules anyway.
@@ -20,7 +28,7 @@ while you are typing in it.
 from collections.abc import Callable
 from datetime import date
 
-from PySide6.QtCore import QDate, Qt
+from PySide6.QtCore import QDate, QSettings, Qt
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QCheckBox,
@@ -35,8 +43,11 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QPlainTextEdit,
+    QProgressBar,
     QPushButton,
     QScrollArea,
+    QSlider,
+    QSpinBox,
     QSplitter,
     QTableWidget,
     QTableWidgetItem,
@@ -47,6 +58,7 @@ from PySide6.QtWidgets import (
 
 from client.api_client import is_connection_error
 from client.viewmodels import permissions
+from client.viewmodels.project_files_viewmodel import ProjectFilesViewModel
 from client.viewmodels.projects_viewmodel import (
     MAX_PROJECT_NAME_LENGTH,
     MAX_TITLE_LENGTH,
@@ -54,16 +66,18 @@ from client.viewmodels.projects_viewmodel import (
     ProjectsViewModel,
 )
 from client.views.gantt_chart import GanttChart, parse_day
+from client.views.project_files_panel import ProjectFilesPanel
 from client.views.teams_view import ask_yes_no
 from client.views.widgets import ElidedLabel, ErrorLabel
 from shared.date_rules import EARLIEST_TASK_DATE, LATEST_TASK_DATE
+from shared.statuses import TaskStatus, percent_for_status, status_for_percent
 
 ID_ROLE = Qt.ItemDataRole.UserRole
 #: A subtask item's bare title (its text also shows the assignee and dates).
 TITLE_ROLE = Qt.ItemDataRole.UserRole + 1
 
 #: Task list columns.
-TASK_COLUMNS = ("Title", "Assigned to", "Start", "Due", "Status", "Subtasks")
+TASK_COLUMNS = ("Title", "Assigned to", "Start", "Due", "Status", "Subtasks", "Progress")
 
 #: The editor holds a brand-new task, not one from the list.
 NEW_TASK = "new"
@@ -100,6 +114,21 @@ def subtask_label(subtask: dict) -> str:
     elif start:
         details.append(f"from {start:%b %d}")
     return subtask["title"] + (f"  ({', '.join(details)})" if details else "")
+
+
+def task_percent(task: dict) -> int:
+    """A task's completion slider. A server from before the slider sends none,
+    so fall back to what its status means."""
+    if "percent_complete" in task:
+        return task["percent_complete"]
+    return percent_for_status(TaskStatus(task["status"]), 0)
+
+
+def project_progress_text(project: dict) -> str:
+    """The completion bar's words, e.g. "3 of 8 tasks complete (37.5%)"."""
+    counts = project["tasks"]
+    percent = project.get("percent_complete", 0.0)
+    return f"{counts['done']} of {counts['total']} tasks complete ({percent:g}%)"
 
 
 def _qdate(value: date) -> QDate:
@@ -141,9 +170,18 @@ class OptionalDateEdit(QWidget):
 class ProjectsView(QWidget):
     """The Projects tab. Display only; ProjectsViewModel holds the logic."""
 
-    def __init__(self, viewmodel: ProjectsViewModel, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        viewmodel: ProjectsViewModel,
+        parent: QWidget | None = None,
+        files_settings: QSettings | None = None,
+    ) -> None:
         super().__init__(parent)
         self.viewmodel = viewmodel
+        #: The Files tab's own view model (where this server's files go is a setting).
+        self.files_viewmodel = ProjectFilesViewModel(
+            viewmodel.session, settings=files_settings, parent=self
+        )
         #: Asks the user to confirm a destructive action. Replaced in tests.
         self.confirm: Callable[[str, str], bool] = lambda title, question: ask_yes_no(
             self, title, question
@@ -179,6 +217,9 @@ class ProjectsView(QWidget):
         self.rename_project_button = QPushButton("Rename")
         self.complete_project_button = QPushButton("Mark completed")
         self.delete_project_button = QPushButton("Delete project")
+        #: Choosing a person here saves it straight away (no separate button).
+        self.project_lead_label = QLabel("Project lead")
+        self.project_lead_combo = QComboBox()
 
         create_row = QHBoxLayout()
         create_row.addWidget(self.new_project_input)
@@ -187,13 +228,19 @@ class ProjectsView(QWidget):
         rename_row.addWidget(self.rename_project_input)
         rename_row.addWidget(self.rename_project_button)
 
-        #: Only the team's lead or an admin sees these.
+        lead_row = QHBoxLayout()
+        lead_row.addWidget(self.project_lead_label)
+        lead_row.addWidget(self.project_lead_combo, stretch=1)
+
+        #: The team's lead or an admin sees all of these; the chosen project's
+        #: own lead sees renaming and completing (``_apply_permissions``).
         self.project_manage_panel = QWidget()
         manage = QVBoxLayout(self.project_manage_panel)
         manage.setContentsMargins(0, 0, 0, 0)
         manage.addLayout(create_row)
         manage.addLayout(rename_row)
         manage.addWidget(self.complete_project_button)
+        manage.addLayout(lead_row)
         manage.addWidget(self.delete_project_button)
 
         left_panel = QWidget()
@@ -210,6 +257,11 @@ class ProjectsView(QWidget):
         self.project_title = ElidedLabel()
         self.project_title.setStyleSheet("font-size: 16px; font-weight: 600;")
         self.project_summary = QLabel()
+        #: Project completion: done tasks / all tasks. Tenths of a percent, so
+        #: 37.5 % fills exactly that far.
+        self.project_progress = QProgressBar()
+        self.project_progress.setRange(0, 1000)
+        self.project_progress.setTextVisible(True)
         #: Shown for a completed project, whose work is read-only.
         self.read_only_label = QLabel()
         self.read_only_label.setWordWrap(True)
@@ -218,12 +270,15 @@ class ProjectsView(QWidget):
         self.tabs = QTabWidget()
         self.tabs.addTab(self._build_tasks_tab(), "Tasks")
         self.tabs.addTab(self._build_gantt_tab(), "Gantt")
+        self.files_panel = ProjectFilesPanel(self.files_viewmodel)
+        self.tabs.addTab(self.files_panel, "Files")
 
         self.project_panel = QWidget()
         project_layout = QVBoxLayout(self.project_panel)
         project_layout.setContentsMargins(0, 0, 0, 0)
         project_layout.addWidget(self.project_title)
         project_layout.addWidget(self.project_summary)
+        project_layout.addWidget(self.project_progress)
         project_layout.addWidget(self.read_only_label)
         project_layout.addWidget(self.tabs, stretch=1)
 
@@ -272,12 +327,15 @@ class ProjectsView(QWidget):
         self.rename_project_input.returnPressed.connect(self._rename_project)
         self.complete_project_button.clicked.connect(self._toggle_project_completed)
         self.delete_project_button.clicked.connect(self._delete_project)
+        self.project_lead_combo.activated.connect(self._on_project_lead_chosen)
 
         self.tasks_table.itemSelectionChanged.connect(self._on_task_clicked)
         self.new_task_button.clicked.connect(self._start_new_task)
         self.only_mine_check.toggled.connect(self._on_only_mine_toggled)
         self.save_task_button.clicked.connect(self._save_task)
         self.delete_task_button.clicked.connect(self._delete_task)
+        self.open_task_folder_button.clicked.connect(self._open_task_folder)
+        self.tabs.currentChanged.connect(self._on_tab_changed)
         self.add_dependency_button.clicked.connect(self._add_dependency)
         self.remove_dependency_button.clicked.connect(self._remove_dependency)
         self.add_subtask_button.clicked.connect(self._add_subtask)
@@ -301,12 +359,18 @@ class ProjectsView(QWidget):
             self.description_input.textChanged,
             self.assignee_combo.currentIndexChanged,
             self.status_combo.currentIndexChanged,
+            self.progress_spin.valueChanged,
             self.start_input.check.toggled,
             self.start_input.edit.dateChanged,
             self.due_input.check.toggled,
             self.due_input.edit.dateChanged,
         ):
             signal.connect(self._mark_dirty)
+        # The slider, its number box and the status stay in step (shared/statuses.py).
+        self.progress_slider.valueChanged.connect(self.progress_spin.setValue)
+        self.progress_spin.valueChanged.connect(self.progress_slider.setValue)
+        self.progress_spin.valueChanged.connect(self._on_progress_moved)
+        self.status_combo.currentIndexChanged.connect(self._on_status_chosen)
 
         self.zoom_in_button.clicked.connect(lambda: self.gantt_chart.zoom(1))
         self.zoom_out_button.clicked.connect(lambda: self.gantt_chart.zoom(-1))
@@ -360,8 +424,22 @@ class ProjectsView(QWidget):
         self.status_combo = QComboBox()
         for value, label in STATUS_LABELS.items():
             self.status_combo.addItem(label, value)
+        # The completion slider, with a box for typing an exact percentage.
+        self.progress_slider = QSlider(Qt.Orientation.Horizontal)
+        self.progress_slider.setRange(0, 100)
+        self.progress_slider.setPageStep(10)
+        self.progress_spin = QSpinBox()
+        self.progress_spin.setRange(0, 100)
+        self.progress_spin.setSuffix("%")
+        progress_row = QHBoxLayout()
+        progress_row.addWidget(self.progress_slider, stretch=1)
+        progress_row.addWidget(self.progress_spin)
         self.save_task_button = QPushButton("Create task")
         self.delete_task_button = QPushButton("Delete task")
+        self.open_task_folder_button = QPushButton("Open task folder")
+        self.open_task_folder_button.setToolTip(
+            "This task's folder in the project's files on this computer"
+        )
 
         form = QFormLayout()
         form.addRow("Title", self.title_input)
@@ -370,9 +448,11 @@ class ProjectsView(QWidget):
         form.addRow("Dates", self.start_input)
         form.addRow("", self.due_input)
         form.addRow("Status", self.status_combo)
+        form.addRow("Progress", progress_row)
         task_buttons = QHBoxLayout()
         task_buttons.addWidget(self.save_task_button)
         task_buttons.addStretch()
+        task_buttons.addWidget(self.open_task_folder_button)
         task_buttons.addWidget(self.delete_task_button)
 
         # Waits on (dependencies).
@@ -505,6 +585,9 @@ class ProjectsView(QWidget):
         finally:
             self._filling = False
         self._apply_permissions()
+        self.files_viewmodel.set_project(vm.project)
+        if self.tabs.currentWidget() is self.files_panel and not self.files_viewmodel.busy:
+            self.files_viewmodel.refresh()
 
     def _fill_teams(self) -> None:
         """The team picker, with the chosen team selected."""
@@ -521,7 +604,10 @@ class ProjectsView(QWidget):
         self.projects_list.clear()
         for project in vm.projects:
             counts = project["tasks"]
-            text = f"{project['name']}  ({counts['done']}/{counts['total']} done)"
+            text = f"{project['name']}  ({counts['done']}/{counts['total']} done"
+            if "percent_complete" in project:
+                text += f" · {project['percent_complete']:.0f}%"
+            text += ")"
             if project["status"] == "completed":
                 text += "  [completed]"
             item = QListWidgetItem(text)
@@ -563,7 +649,11 @@ class ProjectsView(QWidget):
             summary += f"  -  {overdue} overdue"
         if project["status"] == "completed":
             summary += "  -  project completed"
+        if project.get("lead"):
+            summary += f"  -  led by {project['lead']['name']}"
         self.project_summary.setText(summary)
+        self.project_progress.setValue(round(project.get("percent_complete", 0.0) * 10))
+        self.project_progress.setFormat(project_progress_text(project))
         # Auto-refresh must not wipe out a new name the user is typing.
         if project["id"] != self._shown_project_id or not self.rename_project_input.isModified():
             self.rename_project_input.setText(project["name"])
@@ -571,6 +661,17 @@ class ProjectsView(QWidget):
         self.complete_project_button.setText(
             "Reopen project" if project["status"] == "completed" else "Mark completed"
         )
+        self._fill_project_lead(project)
+
+    def _fill_project_lead(self, project: dict) -> None:
+        """The project-lead picker: "No project lead" and the team's members."""
+        self.project_lead_combo.clear()
+        self.project_lead_combo.addItem("No project lead", None)
+        team = self.viewmodel.team
+        for member in team["members"] if team else []:
+            self.project_lead_combo.addItem(member["name"], member["id"])
+        lead_id = project["lead"]["id"] if project.get("lead") else None
+        self.project_lead_combo.setCurrentIndex(max(0, self.project_lead_combo.findData(lead_id)))
 
     def _fill_tasks(self) -> None:
         """The task table, with the open task selected.
@@ -629,6 +730,7 @@ class ProjectsView(QWidget):
                 show_date(task["due_date"]),
                 STATUS_LABELS.get(task["status"], task["status"]),
                 subtasks,
+                f"{task_percent(task)}%",
             )
             for column, text in enumerate(cells):
                 item = QTableWidgetItem(text)
@@ -658,6 +760,7 @@ class ProjectsView(QWidget):
         self.due_input.set_value(parse_day(task["due_date"]) if task else None)
         status = task["status"] if task else "todo"
         self.status_combo.setCurrentIndex(max(0, self.status_combo.findData(status)))
+        self.progress_spin.setValue(task_percent(task) if task else 0)
         self._pending_assignee = task["assignee"]["id"] if task and task["assignee"] else None
 
     def _fill_assignees(self, keep_choice: bool) -> None:
@@ -759,18 +862,28 @@ class ProjectsView(QWidget):
         vm = self.viewmodel
         team = vm.team
         manages = team is not None and permissions.can_manage_projects(vm.me, team)
-        self.project_manage_panel.setVisible(manages)
+        leads = team is not None and permissions.can_lead_project(vm.me, team, vm.project)
+        has_project = vm.project is not None
+        self.project_manage_panel.setVisible(manages or (leads and has_project))
+        for widget in (self.new_project_input, self.create_project_button):
+            widget.setVisible(manages)
         for widget in (
             self.rename_project_input,
             self.rename_project_button,
             self.complete_project_button,
+        ):
+            widget.setVisible(leads and has_project)
+        for widget in (
+            self.project_lead_label,
+            self.project_lead_combo,
             self.delete_project_button,
         ):
-            widget.setVisible(manages and vm.project is not None)
-        can_delete = team is not None and permissions.can_delete_tasks(vm.me, team)
+            widget.setVisible(manages and has_project)
+        can_delete = team is not None and permissions.can_delete_tasks(vm.me, team, vm.project)
         self.delete_task_button.setVisible(can_delete and vm.task is not None)
         self.delete_subtask_button.setVisible(can_delete)
         self.saved_task_panel.setVisible(vm.task is not None)
+        self.open_task_folder_button.setVisible(vm.task is not None)
 
     def _set_busy(self, busy: bool) -> None:
         """Disable the controls while a request is in flight."""
@@ -788,10 +901,11 @@ class ProjectsView(QWidget):
         """Grey out every way of changing a completed project's work (the server
         refuses those changes anyway), and say why. Tasks stay viewable."""
         read_only = self.read_only
+        self.files_panel.set_read_only(read_only)
         self.editor_box.setEnabled(not read_only)
         self.new_task_button.setEnabled(not read_only and not self.viewmodel.busy)
         vm = self.viewmodel
-        manages = vm.team is not None and permissions.can_manage_projects(vm.me, vm.team)
+        manages = vm.team is not None and permissions.can_lead_project(vm.me, vm.team, vm.project)
         self.read_only_label.setText(
             "This project is completed, so its tasks can't be changed. "
             + (
@@ -803,6 +917,8 @@ class ProjectsView(QWidget):
             else ""
         )
         self.read_only_label.setVisible(read_only)
+        # Choosing who leads it is still allowed: it changes the project, not its work.
+        self.project_lead_combo.setEnabled(not self.viewmodel.busy)
 
     def _keep_unsaved_edits(self, _message: str) -> None:
         """A save was refused because someone else saved first: keep what the
@@ -817,6 +933,25 @@ class ProjectsView(QWidget):
         """The user changed the subtask editor (ignored while the screen refills it)."""
         if not self._filling:
             self._subtask_dirty = True
+
+    def _on_progress_moved(self, percent: int) -> None:
+        """The slider moved: show the status it means (0 to do, 100 done, else in progress)."""
+        if self._filling:
+            return
+        status = status_for_percent(percent)
+        index = self.status_combo.findData(str(status))
+        if index >= 0 and index != self.status_combo.currentIndex():
+            self.status_combo.setCurrentIndex(index)
+
+    def _on_status_chosen(self, index: int) -> None:
+        """The status was picked: move the slider to match (to do 0, done 100;
+        in progress keeps a part-done value, else starts half way)."""
+        if self._filling or index < 0:
+            return
+        status = TaskStatus(self.status_combo.itemData(index))
+        percent = percent_for_status(status, self.progress_spin.value())
+        if percent != self.progress_spin.value():
+            self.progress_spin.setValue(percent)
 
     def _mark_dirty(self, *_args) -> None:
         """The user changed an editor field (ignored while the screen refills it)."""
@@ -852,6 +987,16 @@ class ProjectsView(QWidget):
         if project is not None:
             self.viewmodel.set_project_completed(project["status"] != "completed")
 
+    def _on_project_lead_chosen(self, index: int) -> None:
+        """The team's lead or an admin picked someone to lead the project."""
+        project = self.viewmodel.project
+        if self._filling or project is None or index < 0:
+            return
+        chosen = self.project_lead_combo.itemData(index)
+        current = project["lead"]["id"] if project.get("lead") else None
+        if chosen != current:
+            self.viewmodel.set_project_lead(chosen)
+
     def _delete_project(self) -> None:
         """After confirming, delete the chosen project and its tasks."""
         project = self.viewmodel.project
@@ -876,6 +1021,28 @@ class ProjectsView(QWidget):
         items = self.tasks_table.selectedItems()
         if items:
             self.viewmodel.select_task(items[0].data(ID_ROLE))
+
+    def _on_tab_changed(self, _index: int) -> None:
+        """Opening the Files tab looks again at the folder and the server."""
+        if self.tabs.currentWidget() is self.files_panel and not self.files_viewmodel.busy:
+            self.files_viewmodel.refresh()
+
+    def _open_task_folder(self) -> None:
+        """Open the open task's folder in the project's files on this computer."""
+        task = self.viewmodel.task
+        if task is None:
+            return
+        folder = self.files_viewmodel.task_folder(task["id"])
+        if folder is not None:
+            self.files_panel.open_path(folder)
+        elif not self.files_viewmodel.has_local_copy:
+            self.error_label.show_message(
+                "This project's files aren't on this computer yet: get them on the Files tab."
+            )
+        else:
+            self.error_label.show_message(
+                "This task's folder isn't on this computer yet: pull on the Files tab."
+            )
 
     def _open_task_from_chart(self, task_id: int) -> None:
         """A Gantt bar was clicked: open that task on the Tasks tab."""
@@ -905,6 +1072,7 @@ class ProjectsView(QWidget):
             "start_date": self.start_input.value(),
             "due_date": self.due_input.value(),
             "status": self.status_combo.currentData(),
+            "percent_complete": self.progress_spin.value(),
         }
 
     def _save_task(self) -> None:
