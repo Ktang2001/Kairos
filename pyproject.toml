@@ -1,6 +1,6 @@
 [project]
 name = "kairos"
-version = "0.1.0"
+version = "0.1.2"
 description = "Kairos — team project-management and collaboration app"
 requires-python = ">=3.11"
 dependencies = [
